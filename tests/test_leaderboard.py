@@ -22,6 +22,18 @@ class FakeResponse(BytesIO):
 
 
 class LeaderboardTests(unittest.TestCase):
+    def test_publishable_key_is_sent_only_as_api_key(self) -> None:
+        key = "sb_publishable_test"
+        with (
+            patch.dict("os.environ", {"LEADERBOARD_SUPABASE_ANON_KEY": key}),
+            patch("src.services.leaderboard.urlopen", return_value=FakeResponse(b"[]")) as request,
+        ):
+            self.assertEqual(LeaderboardService()._read_table("leaderboards", "id"), [])
+
+        headers = request.call_args.args[0]
+        self.assertEqual(headers.get_header("Apikey"), key)
+        self.assertIsNone(headers.get_header("Authorization"))
+
     def test_leaderboard_and_gauntlet_use_distinct_api_names(self) -> None:
         paths = app.openapi()["paths"]
 

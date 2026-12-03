@@ -12,12 +12,9 @@ import certifi
 
 
 DEFAULT_SUPABASE_URL = "https://jflpzvmpjeeqfkvqppuq.supabase.co"
-# This is Supabase's public anonymous browser key, not a service-role secret.
-DEFAULT_ANON_KEY = (
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
-    "eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpmbHB6dm1wamVlcWZrdnFwcHVxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTc4NDE1NDcsImV4cCI6MjA3MzQxNzU0N30."
-    "WM-5QGlrD1c7-AP7l61FTS79dJQlFAzt_VHQFw1MuNo"
-)
+# Galaxy Lens ships this publishable key in its public browser bundle.
+DEFAULT_ANON_KEY = "sb_publishable_0Nmrcpdm5HouoKE9kxVr1Q_tN7dFcFE"
+
 
 class LeaderboardError(RuntimeError):
     """Raised when the upstream public feed cannot be read."""
@@ -92,14 +89,16 @@ class LeaderboardService:
         if filters:
             parameters.update(filters)
         query = urlencode(parameters)
+        headers = {
+            "apikey": self.anon_key,
+            "Accept": "application/json",
+            "User-Agent": "JasonApp/1.0",
+        }
+        if not self.anon_key.startswith("sb_publishable_"):
+            headers["Authorization"] = f"Bearer {self.anon_key}"
         request = Request(
             f"{self.base_url}/rest/v1/{table}?{query}",
-            headers={
-                "apikey": self.anon_key,
-                "Authorization": f"Bearer {self.anon_key}",
-                "Accept": "application/json",
-                "User-Agent": "JasonApp/1.0",
-            },
+            headers=headers,
         )
         try:
             ssl_context = ssl.create_default_context(cafile=certifi.where())
