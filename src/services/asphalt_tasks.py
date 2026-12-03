@@ -70,7 +70,7 @@ class AsphaltTaskService:
             raise AsphaltTaskPublishError("Could not record the task. The task was not sent.") from exc
 
         tracked = track_completion or task_type in (
-            AsphaltTaskType.REFILL_ADS, AsphaltTaskType.START_GAME, AsphaltTaskType.WINDOW
+            AsphaltTaskType.REFILL_ADS, AsphaltTaskType.PACKS, AsphaltTaskType.START_GAME, AsphaltTaskType.WINDOW
         )
         attributes = {"task_id": str(task_id)} if tracked else {}
         try:

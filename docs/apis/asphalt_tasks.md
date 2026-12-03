@@ -5,7 +5,7 @@ Cloud Pub/Sub topic `asphalt_task_requests`. It uses the same Google credentials
 and project as Firestore.
 
 The `type` field accepts `RESET`, `START_GAME`, `CLOSE_GAME`, `WINDOW`, `MUTE`,
-and `REFILL_ADS`. A refill also accepts an integer `repeat` from 1 through 99;
+`PACKS`, and `REFILL_ADS`. A refill also accepts an integer `repeat` from 1 through 99;
 when omitted, it defaults to 8:
 
 ```bash

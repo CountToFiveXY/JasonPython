@@ -206,6 +206,22 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             {"type": "WINDOW"},
         )
 
+    async def test_publishes_packs_as_one_tracked_message(self) -> None:
+        publisher = FakePublisher()
+        service = self.service(publisher)
+
+        published = await service.publish(AsphaltTaskType.PACKS)
+
+        self.assertEqual(published.type, AsphaltTaskType.PACKS)
+        self.assertIsNotNone(published.task_id)
+        self.assertEqual(publisher.attributes, [{"task_id": str(published.task_id)}])
+        self.assertEqual(published.repeat, None)
+        self.assertEqual(len(publisher.calls), 1)
+        self.assertEqual(
+            json.loads(publisher.calls[0][1]),
+            {"type": "PACKS"},
+        )
+
     async def test_publishes_mute_as_one_message(self) -> None:
         publisher = FakePublisher()
         service = self.service(publisher)

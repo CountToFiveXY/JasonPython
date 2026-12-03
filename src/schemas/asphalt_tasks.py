@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 class AsphaltTaskType(str, Enum):
     RESET = "RESET"
     REFILL_ADS = "REFILL_ADS"
+    PACKS = "PACKS"
     START_GAME = "START_GAME"
     CLOSE_GAME = "CLOSE_GAME"
     WINDOW = "WINDOW"
