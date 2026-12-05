@@ -249,6 +249,10 @@ require_command redis-cli
 require_command nc
 require_command shasum
 prepare_python_environment
+if [[ "${JASON_CLOUD_LOGGING:-}" == "1" ]]; then
+    export PYTHONUNBUFFERED=1
+    exec > >("$python_bin" "$project_dir/scripts/cloud_logs.py" jasonpython --echo) 2>&1
+fi
 select_api_port
 
 if [[ ! -d "$redis_data_dir" ]] && ! mkdir -p "$redis_data_dir"; then
