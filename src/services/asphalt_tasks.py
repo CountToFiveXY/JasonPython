@@ -51,13 +51,13 @@ class AsphaltTaskService:
     ) -> PublishedAsphaltTask:
         payload: dict[str, str | int] = {"type": task_type.value}
         task_id = uuid4()
-        if task_type == AsphaltTaskType.REFILL_ADS:
+        if task_type.supports_repeat:
             repeat = 8 if repeat is None else repeat
             if not 1 <= repeat <= 99:
                 raise ValueError("repeat must be between 1 and 99")
             payload["repeat"] = repeat
         elif repeat is not None:
-            raise ValueError("repeat is only supported for REFILL_ADS")
+            raise ValueError("repeat is only supported for REFILL_ADS and EVENT")
 
         data = json.dumps(
             payload,

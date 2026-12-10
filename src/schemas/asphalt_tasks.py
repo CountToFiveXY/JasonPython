@@ -17,6 +17,10 @@ class AsphaltTaskType(str, Enum):
     EVENT = "EVENT"
     MUTE = "MUTE"
 
+    @property
+    def supports_repeat(self) -> bool:
+        return self in (AsphaltTaskType.REFILL_ADS, AsphaltTaskType.EVENT)
+
 
 class AsphaltTaskRequest(BaseModel):
     type: AsphaltTaskType
@@ -28,9 +32,9 @@ class AsphaltTaskRequest(BaseModel):
     def validate_repeat(self) -> "AsphaltTaskRequest":
         if self.track_completion and self.type not in (AsphaltTaskType.RESET, AsphaltTaskType.CLOSE_GAME):
             raise ValueError("track_completion is only supported for RESET and CLOSE_GAME")
-        if self.type != AsphaltTaskType.REFILL_ADS and self.repeat is not None:
-            raise ValueError("repeat is only supported for REFILL_ADS")
-        if self.type == AsphaltTaskType.REFILL_ADS and self.repeat is None:
+        if not self.type.supports_repeat and self.repeat is not None:
+            raise ValueError("repeat is only supported for REFILL_ADS and EVENT")
+        if self.type.supports_repeat and self.repeat is None:
             self.repeat = 8
         return self
 
