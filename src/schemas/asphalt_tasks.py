@@ -14,6 +14,7 @@ class AsphaltTaskType(str, Enum):
     START_GAME = "START_GAME"
     CLOSE_GAME = "CLOSE_GAME"
     WINDOW = "WINDOW"
+    EVENT = "EVENT"
     MUTE = "MUTE"
 
 
