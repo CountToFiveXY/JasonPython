@@ -74,9 +74,11 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         newer.to_dict.return_value = {"type": "MUTE", "status": "SUBMITTED", "created_at": now}
         legacy = Mock(id=str(uuid4()), create_time=now - timedelta(minutes=1))
         legacy.to_dict.return_value = {"type": "REFILL_ADS", "status": "SUCCEEDED", "repeat": 8}
+        retired_job = Mock(id=str(uuid4()))
+        retired_job.to_dict.return_value = {"type": "SEQUENCE", "status": "RUNNING", "created_at": now}
         created, updated = Mock(), Mock()
         collection.order_by.side_effect = [created, updated]
-        created.limit.return_value.stream.return_value = [newer]
+        created.limit.return_value.stream.return_value = [retired_job, newer]
         updated.limit.return_value.stream.return_value = [legacy, newer]
 
         rows = AsphaltTasks(client).recent()
@@ -216,14 +218,14 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         )
         await service.publish_sequence(job)
         tasks.create_sequence.assert_called_once_with(job)
-        self.assertEqual(publisher.attributes, [{"task_id": str(job.job_id), "job_kind": "sequence"}])
-        self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "SEQUENCE", "steps": ["EVENT", 90, "ROUTE"]})
+        self.assertEqual(publisher.attributes, [{"task_id": str(job.job_id), "job_kind": "job"}])
+        self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "JOB", "steps": ["EVENT", 90, "ROUTE"]})
 
     def test_sequence_result_is_monotonic_and_terminal(self):
         client = Mock()
         tasks = AsphaltTasks(client)
         task_id = uuid4()
-        data = {"type": "SEQUENCE", "status": "QUEUED", "sequence_revision": 0,
+        data = {"type": "JOB", "status": "QUEUED", "sequence_revision": 0,
                 "completed_steps": 0, "total_steps": 3}
 
         def get_collection(name):

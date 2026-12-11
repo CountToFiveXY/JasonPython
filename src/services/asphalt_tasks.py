@@ -52,8 +52,8 @@ class AsphaltTaskService:
     async def publish_sequence(self, request: AsphaltSequenceRequest) -> None:
         try:
             await asyncio.to_thread(self._tasks.create_sequence, request)
-            payload = json.dumps({"type": "SEQUENCE", "steps": request.steps}, separators=(",", ":"))
-            future = self._publisher.publish(self._topic, payload.encode(), task_id=str(request.job_id), job_kind="sequence")
+            payload = json.dumps({"type": "JOB", "steps": request.steps}, separators=(",", ":"))
+            future = self._publisher.publish(self._topic, payload.encode(), task_id=str(request.job_id), job_kind="job")
             await asyncio.to_thread(future.result, timeout=PUBLISH_TIMEOUT_SECONDS)
         except (GoogleAPICallError, TimeoutError) as exc:
             raise AsphaltTaskPublishError(

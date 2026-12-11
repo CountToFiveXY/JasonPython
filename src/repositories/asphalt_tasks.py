@@ -70,11 +70,15 @@ class AsphaltTasks:
         def create(transaction):
             existing = document.get(transaction=transaction).to_dict()
             if existing is not None:
-                if existing.get("expression") != request.expression or existing.get("steps") != request.steps:
+                if (
+                    existing.get("type") != AsphaltTaskType.JOB
+                    or existing.get("expression") != request.expression
+                    or existing.get("steps") != request.steps
+                ):
                     raise ValueError("This job ID belongs to a different task")
                 return
             transaction.create(document, {
-                "type": AsphaltTaskType.SEQUENCE.value,
+                "type": AsphaltTaskType.JOB.value,
                 "status": RefillStatus.QUEUED.value,
                 "created_at": firestore.SERVER_TIMESTAMP,
                 "updated_at": firestore.SERVER_TIMESTAMP,
@@ -95,8 +99,12 @@ class AsphaltTasks:
         data = self._document(task_id).get().to_dict()
         if data is None:
             return None
+        try:
+            task_type = self._stored_type(data["type"])
+        except ValueError:
+            return None
         return AsphaltTaskSnapshot(
-            task_id=task_id, type=self._stored_type(data["type"]), status=data["status"],
+            task_id=task_id, type=task_type, status=data["status"],
             error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs"),
             **self._sequence_fields(data),
         )
@@ -105,8 +113,10 @@ class AsphaltTasks:
         data = self._document(task_id).get().to_dict()
         if data is None:
             return None
+        if data["type"] not in (AsphaltTaskType.EVENT, AsphaltTaskType.REFILL_ADS):
+            return []
         task_type = self._stored_type(data["type"])
-        if not task_type.supports_repeat or "completed_runs" not in data:
+        if "completed_runs" not in data:
             return []
 
         runs = [AsphaltRun(task_id, task_type, number, legacy=not data.get("readable_run_ids"))
@@ -144,7 +154,11 @@ class AsphaltTasks:
             data = document.get(transaction=transaction).to_dict()
             if data is None:
                 return
-            if data["type"] == AsphaltTaskType.SEQUENCE:
+            try:
+                task_type = self._stored_type(data["type"])
+            except ValueError:
+                return
+            if task_type == AsphaltTaskType.JOB:
                 if data["status"] not in (RefillStatus.QUEUED, RefillStatus.SUBMITTED, RefillStatus.RUNNING):
                     return
                 if result.status == RefillStatus.QUEUED:
@@ -240,8 +254,12 @@ class AsphaltTasks:
         entries = []
         for doc in documents:
             data = doc.to_dict()
+            try:
+                task_type = self._stored_type(data["type"])
+            except ValueError:
+                continue
             entries.append(AsphaltTaskHistoryEntry(
-                task_id=UUID(doc.id), type=self._stored_type(data["type"]), status=data["status"],
+                task_id=UUID(doc.id), type=task_type, status=data["status"],
                 error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs"),
                 requested_at=data.get("created_at") or doc.create_time,
                 **self._sequence_fields(data),

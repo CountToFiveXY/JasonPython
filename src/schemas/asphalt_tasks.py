@@ -19,7 +19,7 @@ class AsphaltTaskType(str, Enum):
     ROUTE = "ROUTE"
     STOP = "STOP"
     GAME_MODE = "GAME_MODE"
-    SEQUENCE = "SEQUENCE"
+    JOB = "JOB"
 
     @property
     def supports_repeat(self) -> bool:
@@ -34,7 +34,7 @@ class AsphaltTaskRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_repeat(self) -> "AsphaltTaskRequest":
-        if self.type == AsphaltTaskType.SEQUENCE:
+        if self.type == AsphaltTaskType.JOB:
             raise ValueError("Use POST /v1/asphalt-tasks/sequences for sequences")
         if self.track_completion and self.type not in (AsphaltTaskType.RESET, AsphaltTaskType.CLOSE_GAME):
             raise ValueError("track_completion is only supported for RESET and CLOSE_GAME")
