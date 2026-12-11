@@ -3,8 +3,8 @@
 ## Regular tasks and repeats
 
 `POST /v1/asphalt-tasks` queues a command to the Google
-Cloud Pub/Sub topic `asphalt_task_requests`. Game Mode goes to
-`windows_operations` and uses message type `GAME_MODE`. Publishing uses the same Google credentials
+Cloud Pub/Sub topic `asphalt_task_requests`. Game Mode and Stop go to
+`windows_operations`. Publishing uses the same Google credentials
 and project as Firestore.
 
 The `type` field accepts `RESET`, `START_GAME`, `CLOSE_GAME`, `WINDOW`, `GAME_MODE`,
@@ -29,9 +29,15 @@ The API returns `202 Accepted` after Pub/Sub acknowledges the publish:
 {
   "type": "RESET",
   "topic": "projects/jasonapp-xm0830/topics/asphalt_task_requests",
-  "message_id": "1234567890"
+  "message_id": "1234567890",
+  "task_id": "3f529554-9b42-48da-82cd-e69a49a038b9"
 }
 ```
+
+Start, Window, Packs, Route, Reset, and Close each send one request and use
+the same `task_id` UUID in the HTTP response, Pub/Sub attributes, and the
+worker result. The legacy `track_completion` flag is still accepted for
+Reset and Close.
 
 The initial publish queues the whole command for ordinary tasks, or the first
 run for `EVENT` and `REFILL_ADS`. For a repeated task, the HTTP response contains

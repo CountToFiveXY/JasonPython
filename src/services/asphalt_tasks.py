@@ -64,8 +64,6 @@ class AsphaltTaskService:
         self,
         task_type: AsphaltTaskType,
         repeat: int | None = None,
-        *,
-        track_completion: bool = False,
     ) -> PublishedAsphaltTask:
         payload: dict[str, str | int] = {"type": task_type.value}
         task_id = uuid4()
@@ -86,15 +84,9 @@ class AsphaltTaskService:
         except GoogleAPICallError as exc:
             raise AsphaltTaskPublishError("Could not record the task. The task was not sent.") from exc
 
-        tracked = track_completion or task_type in (
-            AsphaltTaskType.REFILL_ADS, AsphaltTaskType.EVENT, AsphaltTaskType.PACKS, AsphaltTaskType.START_GAME, AsphaltTaskType.WINDOW
-        )
+        tracked = task_type not in (AsphaltTaskType.GAME_MODE, AsphaltTaskType.STOP)
         attributes = {"task_id": str(task_id)} if tracked else {}
-        topic = (
-            self._windows_operations_topic
-            if task_type in (AsphaltTaskType.GAME_MODE, AsphaltTaskType.STOP)
-            else self._topic
-        )
+        topic = self._topic if tracked else self._windows_operations_topic
         try:
             if task_type.supports_repeat:
                 future = self.publish_run(AsphaltRun(task_id, task_type, 1))

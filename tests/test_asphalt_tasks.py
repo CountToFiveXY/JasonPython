@@ -261,8 +261,8 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(response.type, AsphaltTaskType.RESET)
-        self.assertIsNone(response.task_id)
-        self.assertEqual(publisher.attributes, [{}])
+        self.assertIsNotNone(response.task_id)
+        self.assertEqual(publisher.attributes, [{"task_id": str(response.task_id)}])
         self.assertEqual(response.message_id, "message-123")
         self.assertEqual(
             response.topic,
@@ -318,19 +318,18 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             {"type": "START_GAME"},
         )
 
-    async def test_publishes_close_game_as_one_message(self) -> None:
-        publisher = FakePublisher()
-        service = self.service(publisher)
+    async def test_publishes_close_and_route_as_single_tracked_messages(self) -> None:
+        for task_type in (AsphaltTaskType.CLOSE_GAME, AsphaltTaskType.ROUTE):
+            with self.subTest(task_type=task_type):
+                publisher = FakePublisher()
+                published = await self.service(publisher).publish(task_type)
 
-        published = await service.publish(AsphaltTaskType.CLOSE_GAME)
-
-        self.assertEqual(published.type, AsphaltTaskType.CLOSE_GAME)
-        self.assertEqual(published.repeat, None)
-        self.assertEqual(len(publisher.calls), 1)
-        self.assertEqual(
-            json.loads(publisher.calls[0][1]),
-            {"type": "CLOSE_GAME"},
-        )
+                self.assertEqual(published.type, task_type)
+                self.assertIsNone(published.repeat)
+                self.assertIsNotNone(published.task_id)
+                self.assertEqual(publisher.attributes, [{"task_id": str(published.task_id)}])
+                self.assertEqual(len(publisher.calls), 1)
+                self.assertEqual(json.loads(publisher.calls[0][1]), {"type": task_type.value})
 
     async def test_publishes_window_as_one_message(self) -> None:
         publisher = FakePublisher()
