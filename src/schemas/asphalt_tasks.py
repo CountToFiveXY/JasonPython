@@ -15,8 +15,8 @@ class AsphaltTaskType(str, Enum):
     CLOSE_GAME = "CLOSE_GAME"
     WINDOW = "WINDOW"
     EVENT = "EVENT"
+    STOP = "STOP"
     GAME_MODE = "GAME_MODE"
-    MUTE = "MUTE"  # Legacy API and history value.
 
     @property
     def supports_repeat(self) -> bool:
@@ -51,6 +51,7 @@ class RefillStatus(str, Enum):
     SUBMITTED = "SUBMITTED"
     RUNNING = "RUNNING"
     SUCCEEDED = "SUCCEEDED"
+    CANCELLED = "CANCELLED"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
 

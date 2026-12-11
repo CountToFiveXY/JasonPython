@@ -51,8 +51,7 @@ class AsphaltTaskService:
         *,
         track_completion: bool = False,
     ) -> PublishedAsphaltTask:
-        command_type = AsphaltTaskType.GAME_MODE if task_type is AsphaltTaskType.MUTE else task_type
-        payload: dict[str, str | int] = {"type": command_type.value}
+        payload: dict[str, str | int] = {"type": task_type.value}
         task_id = uuid4()
         if task_type.supports_repeat:
             repeat = 8 if repeat is None else repeat
@@ -68,15 +67,19 @@ class AsphaltTaskService:
         ).encode("utf-8")
 
         try:
-            await asyncio.to_thread(self._tasks.create, task_id, command_type, repeat)
+            await asyncio.to_thread(self._tasks.create, task_id, task_type, repeat)
         except GoogleAPICallError as exc:
             raise AsphaltTaskPublishError("Could not record the task. The task was not sent.") from exc
 
         tracked = track_completion or task_type in (
-            AsphaltTaskType.REFILL_ADS, AsphaltTaskType.PACKS, AsphaltTaskType.START_GAME, AsphaltTaskType.WINDOW
+            AsphaltTaskType.REFILL_ADS, AsphaltTaskType.EVENT, AsphaltTaskType.PACKS, AsphaltTaskType.START_GAME, AsphaltTaskType.WINDOW
         )
         attributes = {"task_id": str(task_id)} if tracked else {}
-        topic = self._windows_operations_topic if command_type is AsphaltTaskType.GAME_MODE else self._topic
+        topic = (
+            self._windows_operations_topic
+            if task_type in (AsphaltTaskType.GAME_MODE, AsphaltTaskType.STOP)
+            else self._topic
+        )
         try:
             future = self._publisher.publish(topic, data, **attributes)
             message_id = await asyncio.to_thread(

@@ -2,8 +2,7 @@
 
 `POST /v1/asphalt-tasks` publishes a one-shot command to the Google
 Cloud Pub/Sub topic `asphalt_task_requests`. Game Mode goes to
-`windows_operations` and uses message type `GAME_MODE`. The API also
-accepts the legacy `MUTE` value. Publishing uses the same Google credentials
+`windows_operations` and uses message type `GAME_MODE`. Publishing uses the same Google credentials
 and project as Firestore.
 
 The `type` field accepts `RESET`, `START_GAME`, `CLOSE_GAME`, `WINDOW`, `GAME_MODE`,

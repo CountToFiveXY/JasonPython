@@ -15,6 +15,12 @@ class AsphaltTasks:
     def _document(self, task_id: UUID):
         return self.client.collection("asphalt_tasks").document(str(task_id))
 
+    @staticmethod
+    def _stored_type(value: str) -> AsphaltTaskType:
+        if value == "MUTE":
+            return AsphaltTaskType.GAME_MODE
+        return AsphaltTaskType(value)
+
     def create(self, task_id: UUID, task_type: AsphaltTaskType, repeat: int | None = None) -> None:
         data = {
             "type": task_type.value,
@@ -31,7 +37,7 @@ class AsphaltTasks:
         if data is None:
             return None
         return AsphaltTaskSnapshot(
-            task_id=task_id, type=data["type"], status=data["status"], error=data.get("error")
+            task_id=task_id, type=self._stored_type(data["type"]), status=data["status"], error=data.get("error")
         )
 
     def apply(self, result: RefillResult) -> None:
@@ -65,7 +71,7 @@ class AsphaltTasks:
         for doc in documents:
             data = doc.to_dict()
             entries.append(AsphaltTaskHistoryEntry(
-                task_id=UUID(doc.id), type=data["type"], status=data["status"],
+                task_id=UUID(doc.id), type=self._stored_type(data["type"]), status=data["status"],
                 error=data.get("error"), repeat=data.get("repeat"),
                 requested_at=data.get("created_at") or doc.create_time,
             ))

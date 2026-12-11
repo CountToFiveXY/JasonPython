@@ -222,20 +222,32 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             {"type": "PACKS"},
         )
 
-    async def test_publishes_game_mode_and_legacy_mute_on_windows_operations_topic(self) -> None:
-        for task_type in (AsphaltTaskType.GAME_MODE, AsphaltTaskType.MUTE):
-            with self.subTest(task_type=task_type):
-                publisher = FakePublisher()
-                service = self.service(publisher)
+    async def test_publishes_game_mode_on_windows_operations_topic(self) -> None:
+        task_type = AsphaltTaskType.GAME_MODE
+        publisher = FakePublisher()
+        service = self.service(publisher)
 
-                published = await service.publish(task_type)
+        published = await service.publish(task_type)
 
-                self.assertEqual(published.type, task_type)
-                self.assertIsNone(published.repeat)
-                self.assertEqual(published.topic, "projects/jasonapp-xm0830/topics/windows_operations")
-                self.assertEqual(len(publisher.calls), 1)
-                self.assertEqual(publisher.calls[0][0], published.topic)
-                self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "GAME_MODE"})
+        self.assertEqual(published.type, task_type)
+        self.assertIsNone(published.repeat)
+        self.assertEqual(published.topic, "projects/jasonapp-xm0830/topics/windows_operations")
+        self.assertEqual(len(publisher.calls), 1)
+        self.assertEqual(publisher.calls[0][0], published.topic)
+        self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "GAME_MODE"})
+
+
+    async def test_publishes_stop_on_windows_operations_topic(self) -> None:
+        publisher = FakePublisher()
+        published = await self.service(publisher).publish(AsphaltTaskType.STOP)
+
+        self.assertEqual(published.topic, "projects/jasonapp-xm0830/topics/windows_operations")
+        self.assertEqual(len(publisher.calls), 1)
+        self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "STOP"})
+
+    def test_rejects_legacy_mute_requests(self) -> None:
+        with self.assertRaises(ValidationError):
+            AsphaltTaskRequest(type="MUTE")
 
     def test_defaults_refill_repeat_to_eight(self) -> None:
         request = AsphaltTaskRequest(type="REFILL_ADS")
@@ -248,7 +260,7 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
                 AsphaltTaskRequest(type="REFILL_ADS", repeat=repeat)
 
     def test_rejects_repeat_for_reset(self) -> None:
-        for task_type in ("RESET", "START_GAME", "CLOSE_GAME", "WINDOW", "GAME_MODE", "MUTE"):
+        for task_type in ("RESET", "START_GAME", "CLOSE_GAME", "WINDOW", "GAME_MODE"):
             with self.subTest(task_type=task_type), self.assertRaises(ValidationError):
                 AsphaltTaskRequest(type=task_type, repeat=8)
 
