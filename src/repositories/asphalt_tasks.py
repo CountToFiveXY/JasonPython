@@ -5,7 +5,7 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1 import Client
 
 from src.schemas.asphalt_tasks import (
-    AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
+    AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
 )
 
 
@@ -58,13 +58,42 @@ class AsphaltTasks:
             })
         batch.commit()
 
+    def create_sequence(self, request: AsphaltSequenceRequest) -> None:
+        document = self._document(request.job_id)
+
+        @firestore.transactional
+        def create(transaction):
+            existing = document.get(transaction=transaction).to_dict()
+            if existing is not None:
+                if existing.get("expression") != request.expression or existing.get("steps") != request.steps:
+                    raise ValueError("This job ID belongs to a different task")
+                return
+            transaction.create(document, {
+                "type": AsphaltTaskType.SEQUENCE.value,
+                "status": RefillStatus.QUEUED.value,
+                "created_at": firestore.SERVER_TIMESTAMP,
+                "updated_at": firestore.SERVER_TIMESTAMP,
+                "expression": request.expression,
+                "steps": request.steps,
+                "total_steps": len(request.steps),
+                "completed_steps": 0,
+                "sequence_revision": 0,
+            })
+
+        create(self.client.transaction())
+
+    @staticmethod
+    def _sequence_fields(data: dict) -> dict:
+        return {key: data.get(key) for key in ("expression", "total_steps", "completed_steps", "current_step")}
+
     def get(self, task_id: UUID) -> AsphaltTaskSnapshot | None:
         data = self._document(task_id).get().to_dict()
         if data is None:
             return None
         return AsphaltTaskSnapshot(
             task_id=task_id, type=self._stored_type(data["type"]), status=data["status"],
-            error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs")
+            error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs"),
+            **self._sequence_fields(data),
         )
 
     def apply(self, result: RefillResult) -> AsphaltRun | None:
@@ -78,7 +107,30 @@ class AsphaltTasks:
         @firestore.transactional
         def update(transaction):
             data = document.get(transaction=transaction).to_dict()
-            if data is None or data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
+            if data is None:
+                return
+            if data["type"] == AsphaltTaskType.SEQUENCE:
+                if data["status"] not in (RefillStatus.QUEUED, RefillStatus.SUBMITTED, RefillStatus.RUNNING):
+                    return
+                if result.status == RefillStatus.QUEUED:
+                    return
+                revision = result.sequence_revision
+                if revision is None or revision <= data["sequence_revision"]:
+                    return
+                if result.completed_steps is None or not data["completed_steps"] <= result.completed_steps <= data["total_steps"]:
+                    return
+                if result.status == RefillStatus.SUCCEEDED and result.completed_steps != data["total_steps"]:
+                    return
+                transaction.update(document, {
+                    "sequence_revision": revision,
+                    "completed_steps": result.completed_steps,
+                    "current_step": result.current_step,
+                    "status": result.status.value,
+                    "error": result.error,
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+                return
+            if data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
                 return
             if "completed_runs" in data and result.status != RefillStatus.FAILED:
                 return
@@ -145,5 +197,6 @@ class AsphaltTasks:
                 task_id=UUID(doc.id), type=self._stored_type(data["type"]), status=data["status"],
                 error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs"),
                 requested_at=data.get("created_at") or doc.create_time,
+                **self._sequence_fields(data),
             ))
         return sorted(entries, key=lambda entry: entry.requested_at, reverse=True)[:10]

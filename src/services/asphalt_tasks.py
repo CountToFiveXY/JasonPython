@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import pubsub_v1
 
-from src.schemas.asphalt_tasks import AsphaltTaskType, RefillResult, RefillStatus
+from src.schemas.asphalt_tasks import AsphaltSequenceRequest, AsphaltTaskType, RefillResult, RefillStatus
 from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
 
 
@@ -48,6 +48,17 @@ class AsphaltTaskService:
     def publish_run(self, run: AsphaltRun) -> Future:
         data = json.dumps({"type": run.task_type.value, "repeat": 1}, separators=(",", ":")).encode("utf-8")
         return self._publisher.publish(self._topic, data, task_id=str(run.task_id))
+
+    async def publish_sequence(self, request: AsphaltSequenceRequest) -> None:
+        try:
+            await asyncio.to_thread(self._tasks.create_sequence, request)
+            payload = json.dumps({"type": "SEQUENCE", "steps": request.steps}, separators=(",", ":"))
+            future = self._publisher.publish(self._topic, payload.encode(), task_id=str(request.job_id), job_kind="sequence")
+            await asyncio.to_thread(future.result, timeout=PUBLISH_TIMEOUT_SECONDS)
+        except (GoogleAPICallError, TimeoutError) as exc:
+            raise AsphaltTaskPublishError(
+                f"Could not confirm submission of sequence {request.job_id}. Check Task History before retrying."
+            ) from exc
 
     async def publish(
         self,

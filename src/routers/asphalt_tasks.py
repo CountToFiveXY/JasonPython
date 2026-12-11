@@ -11,6 +11,8 @@ from src.dependencies import get_asphalt_task_service
 from src.infrastructure.clients import get_firestore
 from src.repositories.asphalt_tasks import AsphaltTasks
 from src.schemas.asphalt_tasks import (
+    AsphaltSequenceRequest,
+    AsphaltSequenceResponse,
     AsphaltTaskRequest,
     AsphaltTaskHistoryEntry,
     AsphaltTaskResponse,
@@ -46,6 +48,20 @@ async def publish_task(
         message_id=published.message_id,
         task_id=published.task_id,
     )
+
+
+@router.post("/sequences", status_code=status.HTTP_202_ACCEPTED)
+async def publish_sequence(
+    request: AsphaltSequenceRequest,
+    service: AsphaltTaskService = Depends(get_asphalt_task_service),
+) -> AsphaltSequenceResponse:
+    try:
+        await service.publish_sequence(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AsphaltTaskPublishError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return AsphaltSequenceResponse(task_id=request.job_id)
 
 
 @router.get("", response_model_exclude_none=True)

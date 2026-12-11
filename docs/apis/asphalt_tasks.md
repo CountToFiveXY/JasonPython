@@ -1,5 +1,7 @@
 # Asphalt Tasks API
 
+## Regular tasks and repeats
+
 `POST /v1/asphalt-tasks` queues a command to the Google
 Cloud Pub/Sub topic `asphalt_task_requests`. Game Mode goes to
 `windows_operations` and uses message type `GAME_MODE`. Publishing uses the same Google credentials
@@ -109,6 +111,40 @@ prevent re-execution on duplicate request delivery. Keep one active Windows
 worker per subscription and preserve its local result directory across restarts.
 
 The clients poll by parent ID. Progress extends the wait for a final result,
-and a quick action proceeds to its next step only after the parent succeeds.
+and a built-in one-click action proceeds to its next step only after the parent succeeds.
 Tracked tasks already in progress when upgrading retain their existing
 one-message result handling. The current worker supports both message formats.
+
+## Overnight batch actions
+
+`POST /v1/asphalt-tasks/sequences` accepts the entire job in one request:
+
+```json
+{
+  "job_id": "3f529554-9b42-48da-82cd-e69a49a038b9",
+  "expression": "event x 2 + wait90 + route",
+  "steps": ["EVENT", "EVENT", 90, "ROUTE"]
+}
+```
+
+The expression is a history label. The ordered steps are the executable
+plan. Strings are supported Asphalt action names and integers are wait
+durations in seconds. A job can contain up to 1,000 actions and waits
+combined, with at most 24 hours of explicit waits. The same job ID can be
+retried with the same expression and steps after an uncertain response.
+
+The API stores a `SEQUENCE` record and publishes one request to
+`asphalt_task_requests` with `job_kind=sequence` and the job ID as `task_id`.
+HTTP 202 confirms the Pub/Sub publish. Status `SUBMITTED` confirms that the
+worker saved it. `RUNNING` also confirms acceptance, so either worker status
+means the Mac can go offline.
+
+Windows runs the whole plan and sends status snapshots via
+`asphalt_task_results`. JasonPython does not dispatch the individual steps.
+When it comes back online, the consumer applies the latest worker revision.
+Retries, duplicates, and older reports cannot move the count backward.
+`GET /v1/asphalt-tasks/{task_id}` and recent history expose the expression,
+`total_steps`, `completed_steps`, and the current step or failure.
+
+Deploy the updated Windows worker before exposing sequence submission to
+clients. An older worker cannot execute the sequence message.

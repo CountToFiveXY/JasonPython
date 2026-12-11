@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from src.routers.asphalt_tasks import publish_task
 from src.messaging.refill_results import SUBSCRIPTION, consume_results
 from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
-from src.schemas.asphalt_tasks import AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
+from src.schemas.asphalt_tasks import AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
 from src.services.asphalt_tasks import (
     AsphaltTaskService,
 )
@@ -160,6 +160,51 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         callback(retry)
         retry.ack.assert_called_once()
         self.assertEqual([call.args for call in service.publish_run.call_args_list], [(run,), (run,)])
+
+    async def test_publishes_entire_sequence_once_with_stable_job_id(self):
+        publisher, tasks = FakePublisher(), Mock()
+        service = AsphaltTaskService(publisher, "jasonapp-xm0830", tasks)
+        job = AsphaltSequenceRequest(
+            job_id=uuid4(), expression="event + wait90 + route", steps=["EVENT", 90, "ROUTE"]
+        )
+        await service.publish_sequence(job)
+        tasks.create_sequence.assert_called_once_with(job)
+        self.assertEqual(publisher.attributes, [{"task_id": str(job.job_id), "job_kind": "sequence"}])
+        self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "SEQUENCE", "steps": ["EVENT", 90, "ROUTE"]})
+
+    def test_sequence_result_is_monotonic_and_terminal(self):
+        client = Mock()
+        tasks = AsphaltTasks(client)
+        task_id = uuid4()
+        data = {"type": "SEQUENCE", "status": "QUEUED", "sequence_revision": 0,
+                "completed_steps": 0, "total_steps": 3}
+
+        def get_collection(name):
+            collection = Mock()
+            if name == "asphalt_tasks":
+                collection.document.return_value.get.return_value.to_dict.return_value = data
+            else:
+                collection.document.return_value.get.return_value.to_dict.return_value = None
+            return collection
+
+        client.collection.side_effect = get_collection
+        client.transaction.return_value.update.side_effect = lambda _, fields: data.update(fields)
+
+        def apply(revision, completed, status):
+            return tasks.apply(RefillResult(
+                task_id=task_id, status=status, sequence_revision=revision, completed_steps=completed
+            ))
+
+        with patch("src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn):
+            self.assertIsNone(apply(3, 2, "RUNNING"))
+            apply(2, 0, "SUBMITTED")
+            self.assertEqual(data["completed_steps"], 2)
+            apply(4, 2, "SUCCEEDED")
+            self.assertEqual(data["status"], "RUNNING")
+            apply(5, 3, "SUCCEEDED")
+            apply(6, 3, "RUNNING")
+            self.assertEqual(data["status"], "SUCCEEDED")
+            self.assertEqual(data["completed_steps"], 3)
 
     async def test_publishes_reset_with_one_field(self) -> None:
         publisher = FakePublisher()
