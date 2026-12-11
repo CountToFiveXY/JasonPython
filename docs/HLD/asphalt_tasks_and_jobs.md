@@ -13,7 +13,8 @@ responses, and validation rules.
 | Event or Refill with a repeat count | JasonPython dispatches the next run after a successful result | Parent task UUID and one `<task_id>-r<number>` per run | The current run can finish. Dispatch waits for JasonPython |
 | Game Mode and Stop | JasonJava handles one command from the Windows operations subscription | Task History records submission | A submitted command can still be delivered |
 | Job submitted with Run | JasonJava saves and advances the whole plan | One job UUID and a step cursor | After Windows accepts it, the job can continue on an awake Windows worker |
-| Built-in 1-click Reset or 1-click Refill | JasonApp submits and waits for each constituent task | Each constituent task has its own ID | Later steps need the Task screen to remain open |
+| Built-in 1-click Reset | JasonJava runs `reset + wait100 + window` as one job | One job UUID | The job continues after Windows accepts it |
+| Built-in 1-click Refill | JasonApp submits and waits for each constituent task | Each constituent task has its own ID | Later steps need the Task screen to remain open |
 
 JasonApp sends HTTP requests and polls JasonPython for status. It restores
 the last equation after relaunch. The local equation field is independent of
@@ -37,6 +38,11 @@ Firestore stores the client-facing state:
 - `asphalt_tasks/{job_id}` holds a `JOB` record with its equation, ordered
   steps, total and completed step counts, latest worker revision, and result.
   Waits count as steps.
+
+- `asphalt_job_presets` stores shared names, equations, and validated
+  execution plans. JasonApp reads the presets from JasonPython and submits
+  a new job when the user clicks a preset. Firestore creates each
+  case-insensitive name atomically so concurrent saves cannot replace it.
 
 JasonJava keeps its claims and final task results on disk under
 `%USERPROFILE%\.jasonjava\refills`. It stores job plans, execution checkpoints,
@@ -190,6 +196,6 @@ the retired type are excluded from Task History and are left in Firestore.
 Local backend startup uses `GOOGLE_APPLICATION_CREDENTIALS`, commonly with
 `~/.config/jasonapp/service-account.json`. The backend account needs publish
 access on both request topics, subscriber access on
-`asphalt_task_results_sub`, and read/write access to the task and run
+`asphalt_task_results_sub`, and read/write access to the task, run, and preset
 collections. The Windows account needs subscriber access on both request
 subscriptions and publish access on `asphalt_task_results`.

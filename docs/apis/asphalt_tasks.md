@@ -117,3 +117,22 @@ that Windows saved the plan.
 
 Jobs have type `JOB` in status and recent history. These responses expose `expression`, `total_steps`,
 `completed_steps`, and `current_step` or the failure `error` when available.
+
+### Shared saved jobs
+
+`GET /v1/asphalt-tasks/presets` lists the saved job presets shared by clients
+using the same Firestore project. `POST /v1/asphalt-tasks/presets` creates
+one and returns it with HTTP 201:
+
+```json
+{
+  "name": "Normal Run",
+  "expression": "ad + event x 3",
+  "steps": ["REFILL_ADS", "EVENT", "EVENT", "EVENT"]
+}
+```
+
+Names are trimmed, limited to 15 characters, and unique regardless of case.
+The built-in shortcut names are reserved. An existing name returns HTTP 409.
+Saving a preset does not run it. A client submits its saved plan to the
+regular job endpoint with a job ID when the user clicks the preset button.

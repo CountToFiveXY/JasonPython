@@ -4,13 +4,14 @@ import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from google.api_core.exceptions import GoogleAPICallError
+from google.api_core.exceptions import AlreadyExists, GoogleAPICallError
 from google.cloud.firestore_v1 import Client
 
 from src.dependencies import get_asphalt_task_service
 from src.infrastructure.clients import get_firestore
 from src.repositories.asphalt_tasks import AsphaltTasks
 from src.schemas.asphalt_tasks import (
+    AsphaltJobPreset,
     AsphaltRunTiming,
     AsphaltSequenceRequest,
     AsphaltSequenceResponse,
@@ -69,6 +70,27 @@ async def recent_tasks(client: Client = Depends(get_firestore)) -> list[AsphaltT
         return await asyncio.to_thread(AsphaltTasks(client).recent)
     except GoogleAPICallError as exc:
         raise HTTPException(status_code=503, detail="Task history is unavailable.") from exc
+
+
+@router.get("/presets")
+async def job_presets(client: Client = Depends(get_firestore)) -> list[AsphaltJobPreset]:
+    try:
+        return await asyncio.to_thread(AsphaltTasks(client).presets)
+    except GoogleAPICallError as exc:
+        raise HTTPException(status_code=503, detail="Saved jobs are unavailable.") from exc
+
+
+@router.post("/presets", status_code=status.HTTP_201_CREATED)
+async def save_job_preset(
+    preset: AsphaltJobPreset, client: Client = Depends(get_firestore)
+) -> AsphaltJobPreset:
+    try:
+        await asyncio.to_thread(AsphaltTasks(client).create_preset, preset)
+    except AlreadyExists as exc:
+        raise HTTPException(status_code=409, detail="A saved job already uses that name.") from exc
+    except GoogleAPICallError as exc:
+        raise HTTPException(status_code=503, detail="Could not save the job.") from exc
+    return preset
 
 
 @router.get("/{task_id}", response_model_exclude_none=True)

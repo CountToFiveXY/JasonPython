@@ -1,11 +1,12 @@
 from uuid import UUID, uuid5
 from dataclasses import dataclass, replace
+from hashlib import sha256
 
 from firebase_admin import firestore
 from google.cloud.firestore_v1 import Client
 
 from src.schemas.asphalt_tasks import (
-    AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
+    AsphaltJobPreset, AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
 )
 
 
@@ -62,6 +63,14 @@ class AsphaltTasks:
                 "parent_id": str(task_id), "number": number, "type": task_type.value,
             })
         batch.commit()
+
+    def create_preset(self, preset: AsphaltJobPreset) -> None:
+        key = sha256(preset.name.casefold().encode("utf-8")).hexdigest()
+        self.client.collection("asphalt_job_presets").document(key).create(preset.model_dump())
+
+    def presets(self) -> list[AsphaltJobPreset]:
+        documents = self.client.collection("asphalt_job_presets").order_by("name").stream()
+        return [AsphaltJobPreset.model_validate(document.to_dict()) for document in documents]
 
     def create_sequence(self, request: AsphaltSequenceRequest) -> None:
         document = self._document(request.job_id)

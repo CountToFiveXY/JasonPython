@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator
 
 
 class AsphaltTaskType(str, Enum):
@@ -56,16 +56,30 @@ SequenceAction = Literal["EVENT", "REFILL_ADS", "RESET", "START_GAME", "CLOSE_GA
 WaitSeconds = Annotated[int, Field(strict=True, ge=1, le=86_400)]
 
 
-class AsphaltSequenceRequest(BaseModel):
-    job_id: UUID
+class AsphaltJobPlan(BaseModel):
     expression: str = Field(min_length=1, max_length=200)
     steps: list[SequenceAction | WaitSeconds] = Field(min_length=1, max_length=1_000)
 
     @model_validator(mode="after")
-    def validate_waits(self) -> "AsphaltSequenceRequest":
+    def validate_waits(self) -> "AsphaltJobPlan":
         if sum(step for step in self.steps if isinstance(step, int)) > 86_400:
             raise ValueError("Total wait time cannot exceed 24 hours")
         return self
+
+
+class AsphaltSequenceRequest(AsphaltJobPlan):
+    job_id: UUID
+
+
+class AsphaltJobPreset(AsphaltJobPlan):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=15)]
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, name: str) -> str:
+        if name.casefold() in ("1-click-reset", "1-click-refill"):
+            raise ValueError("Choose a name different from the built-in shortcuts")
+        return name
 
 
 class AsphaltSequenceResponse(BaseModel):

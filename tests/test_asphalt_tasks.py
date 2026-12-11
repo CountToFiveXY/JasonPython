@@ -6,13 +6,13 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
-from google.api_core.exceptions import ServiceUnavailable
+from google.api_core.exceptions import AlreadyExists, ServiceUnavailable
 from pydantic import ValidationError
 
-from src.routers.asphalt_tasks import publish_task
+from src.routers.asphalt_tasks import job_presets, publish_task, save_job_preset
 from src.messaging.refill_results import SUBSCRIPTION, consume_results
 from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
-from src.schemas.asphalt_tasks import AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
+from src.schemas.asphalt_tasks import AsphaltJobPreset, AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
 from src.services.asphalt_tasks import (
     AsphaltTaskService,
 )
@@ -209,6 +209,40 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         callback(retry)
         retry.ack.assert_called_once()
         self.assertEqual([call.args for call in service.publish_run.call_args_list], [(run,), (run,)])
+
+    async def test_shared_presets_save_and_list_the_same_plan(self):
+        client = Mock()
+        collection = client.collection.return_value
+        documents = {}
+        collection.document.side_effect = lambda key: Mock(
+            **{"create.side_effect": lambda data: store(key, data)}
+        )
+
+        def store(key, data):
+            if key in documents:
+                raise AlreadyExists("duplicate")
+            documents[key] = data
+
+        collection.order_by.return_value.stream.side_effect = lambda: [
+            Mock(**{"to_dict.return_value": data}) for data in documents.values()
+        ]
+        preset = AsphaltJobPreset(
+            name=" Normal Run ", expression="ad + event x 3",
+            steps=["REFILL_ADS", "EVENT", "EVENT", "EVENT"],
+        )
+
+        self.assertEqual(await save_job_preset(preset, client), preset)
+        self.assertEqual(preset.name, "Normal Run")
+        self.assertEqual(await job_presets(client), [preset])
+        with self.assertRaises(HTTPException) as raised:
+            await save_job_preset(preset.model_copy(update={"name": "normal run"}), client)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(await job_presets(client), [preset])
+
+    def test_presets_use_job_validation_and_reserve_builtin_names(self):
+        for name, steps in (("1-click-reset", ["RESET"]), ("Normal Run", [86400, 1])):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                AsphaltJobPreset(name=name, expression="reset", steps=steps)
 
     async def test_publishes_entire_sequence_once_with_stable_job_id(self):
         publisher, tasks = FakePublisher(), Mock()
