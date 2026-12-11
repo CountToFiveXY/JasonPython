@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from src.routers.asphalt_tasks import job_presets, publish_task, save_job_preset
 from src.messaging.refill_results import SUBSCRIPTION, consume_results
 from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
-from src.schemas.asphalt_tasks import AsphaltJobPreset, AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
+from src.schemas.asphalt_tasks import AsphaltJobPresetCreate, AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
 from src.services.asphalt_tasks import (
     AsphaltTaskService,
 )
@@ -226,23 +226,27 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         collection.order_by.return_value.stream.side_effect = lambda: [
             Mock(**{"to_dict.return_value": data}) for data in documents.values()
         ]
-        preset = AsphaltJobPreset(
+        preset = AsphaltJobPresetCreate(
             name=" Normal Run ", expression="ad + event x 3",
             steps=["REFILL_ADS", "EVENT", "EVENT", "EVENT"],
         )
 
         self.assertEqual(await save_job_preset(preset, client), preset)
         self.assertEqual(preset.name, "Normal Run")
-        self.assertEqual(await job_presets(client), [preset])
+        presets = await job_presets(client)
+        self.assertEqual([entry.name for entry in presets], ["1-click-Reset", "1-click-Refill", "Normal Run"])
+        self.assertEqual(presets[0].steps, ["RESET", 100, "WINDOW"])
+        self.assertEqual(presets[1].steps, ["START_GAME", *["REFILL_ADS"] * 8, "CLOSE_GAME"])
+        self.assertEqual(presets[2].model_dump(), preset.model_dump())
         with self.assertRaises(HTTPException) as raised:
             await save_job_preset(preset.model_copy(update={"name": "normal run"}), client)
         self.assertEqual(raised.exception.status_code, 409)
-        self.assertEqual(await job_presets(client), [preset])
+        self.assertEqual(await job_presets(client), presets)
 
     def test_presets_use_job_validation_and_reserve_builtin_names(self):
         for name, steps in (("1-click-reset", ["RESET"]), ("Normal Run", [86400, 1])):
             with self.subTest(name=name), self.assertRaises(ValidationError):
-                AsphaltJobPreset(name=name, expression="reset", steps=steps)
+                AsphaltJobPresetCreate(name=name, expression="reset", steps=steps)
 
     async def test_publishes_entire_sequence_once_with_stable_job_id(self):
         publisher, tasks = FakePublisher(), Mock()
@@ -273,14 +277,17 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         client.collection.side_effect = get_collection
         client.transaction.return_value.update.side_effect = lambda _, fields: data.update(fields)
 
-        def apply(revision, completed, status):
+        def apply(revision, completed, status, wait_until=None):
             return tasks.apply(RefillResult(
-                task_id=task_id, status=status, sequence_revision=revision, completed_steps=completed
+                task_id=task_id, status=status, sequence_revision=revision, completed_steps=completed,
+                wait_until=wait_until
             ))
 
         with patch("src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn):
-            self.assertIsNone(apply(3, 2, "RUNNING"))
+            deadline = datetime.now(timezone.utc) + timedelta(seconds=90)
+            self.assertIsNone(apply(3, 2, "RUNNING", deadline))
             apply(2, 0, "SUBMITTED")
+            self.assertEqual(data["wait_until"], deadline)
             self.assertEqual(data["completed_steps"], 2)
             apply(4, 2, "SUCCEEDED")
             self.assertEqual(data["status"], "RUNNING")
@@ -288,6 +295,7 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             apply(6, 3, "RUNNING")
             self.assertEqual(data["status"], "SUCCEEDED")
             self.assertEqual(data["completed_steps"], 3)
+            self.assertIsNone(data["wait_until"])
 
     async def test_publishes_reset_with_one_field(self) -> None:
         publisher = FakePublisher()

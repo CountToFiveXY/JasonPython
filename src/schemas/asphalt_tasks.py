@@ -74,12 +74,29 @@ class AsphaltSequenceRequest(AsphaltJobPlan):
 class AsphaltJobPreset(AsphaltJobPlan):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=15)]
 
+
+
+class AsphaltJobPresetCreate(AsphaltJobPreset):
     @field_validator("name")
     @classmethod
     def validate_name(cls, name: str) -> str:
-        if name.casefold() in ("1-click-reset", "1-click-refill"):
+        if any(name.casefold() == preset.name.casefold() for preset in BUILT_IN_JOB_PRESETS):
             raise ValueError("Choose a name different from the built-in shortcuts")
         return name
+
+
+BUILT_IN_JOB_PRESETS = (
+    AsphaltJobPreset(
+        name="1-click-Reset",
+        expression="reset + wait100 + window",
+        steps=["RESET", 100, "WINDOW"],
+    ),
+    AsphaltJobPreset(
+        name="1-click-Refill",
+        expression="start + ad x 8 + close",
+        steps=["START_GAME", *["REFILL_ADS"] * 8, "CLOSE_GAME"],
+    ),
+)
 
 
 class AsphaltSequenceResponse(BaseModel):
@@ -106,6 +123,7 @@ class RefillResult(BaseModel):
     sequence_revision: int | None = Field(default=None, ge=1)
     completed_steps: int | None = Field(default=None, ge=0)
     current_step: str | None = Field(default=None, max_length=100)
+    wait_until: AwareDatetime | None = None
 
 
 class AsphaltTaskSnapshot(RefillResult):

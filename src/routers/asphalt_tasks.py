@@ -12,6 +12,7 @@ from src.infrastructure.clients import get_firestore
 from src.repositories.asphalt_tasks import AsphaltTasks
 from src.schemas.asphalt_tasks import (
     AsphaltJobPreset,
+    AsphaltJobPresetCreate,
     AsphaltRunTiming,
     AsphaltSequenceRequest,
     AsphaltSequenceResponse,
@@ -82,7 +83,7 @@ async def job_presets(client: Client = Depends(get_firestore)) -> list[AsphaltJo
 
 @router.post("/presets", status_code=status.HTTP_201_CREATED)
 async def save_job_preset(
-    preset: AsphaltJobPreset, client: Client = Depends(get_firestore)
+    preset: AsphaltJobPresetCreate, client: Client = Depends(get_firestore)
 ) -> AsphaltJobPreset:
     try:
         await asyncio.to_thread(AsphaltTasks(client).create_preset, preset)

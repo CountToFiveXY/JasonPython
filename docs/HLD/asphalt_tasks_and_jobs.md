@@ -14,7 +14,7 @@ responses, and validation rules.
 | Game Mode and Stop | JasonJava handles one command from the Windows operations subscription | Task History records submission | A submitted command can still be delivered |
 | Job submitted with Run | JasonJava saves and advances the whole plan | One job UUID and a step cursor | After Windows accepts it, the job can continue on an awake Windows worker |
 | Built-in 1-click Reset | JasonJava runs `reset + wait100 + window` as one job | One job UUID | The job continues after Windows accepts it |
-| Built-in 1-click Refill | JasonApp submits and waits for each constituent task | Each constituent task has its own ID | Later steps need the Task screen to remain open |
+| Built-in 1-click Refill | JasonJava runs `start + ad x 8 + close` as one job | One job UUID | The job continues after Windows accepts it |
 
 JasonApp sends HTTP requests and polls JasonPython for status. It restores
 the last equation after relaunch. The local equation field is independent of
@@ -41,7 +41,8 @@ Firestore stores the client-facing state:
 
 - `asphalt_job_presets` stores shared names, equations, and validated
   execution plans. JasonApp reads the presets from JasonPython and submits
-  a new job when the user clicks a preset. Firestore creates each
+  a new job when the user clicks a preset. The same list includes the built-in
+  Reset and Refill presets, which JasonPython supplies directly. Firestore creates each
   case-insensitive name atomically so concurrent saves cannot replace it.
 
 JasonJava keeps its claims and final task results on disk under
@@ -167,7 +168,8 @@ sequenceDiagram
 ```
 
 Each script action gets the worker's 10-minute timeout. Wait deadlines and
-completed steps are checkpointed. A Windows restart during an in-flight
+completed steps are checkpointed. Worker snapshots carry the current
+`wait_until` deadline so JasonApp can render a local countdown between polls. A Windows restart during an in-flight
 script leaves the outcome uncertain, so the worker reports `UNKNOWN` and
 stops that job. A completed step is never intentionally replayed. The worker
 uses a separate reporting loop, so temporary publish failures leave the saved

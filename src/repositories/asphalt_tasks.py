@@ -6,7 +6,7 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1 import Client
 
 from src.schemas.asphalt_tasks import (
-    AsphaltJobPreset, AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
+    BUILT_IN_JOB_PRESETS, AsphaltJobPreset, AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
 )
 
 
@@ -70,7 +70,10 @@ class AsphaltTasks:
 
     def presets(self) -> list[AsphaltJobPreset]:
         documents = self.client.collection("asphalt_job_presets").order_by("name").stream()
-        return [AsphaltJobPreset.model_validate(document.to_dict()) for document in documents]
+        return [
+            *BUILT_IN_JOB_PRESETS,
+            *(AsphaltJobPreset.model_validate(document.to_dict()) for document in documents),
+        ]
 
     def create_sequence(self, request: AsphaltSequenceRequest) -> None:
         document = self._document(request.job_id)
@@ -102,7 +105,7 @@ class AsphaltTasks:
 
     @staticmethod
     def _sequence_fields(data: dict) -> dict:
-        return {key: data.get(key) for key in ("expression", "total_steps", "completed_steps", "current_step")}
+        return {key: data.get(key) for key in ("expression", "total_steps", "completed_steps", "current_step", "wait_until")}
 
     def get(self, task_id: UUID) -> AsphaltTaskSnapshot | None:
         data = self._document(task_id).get().to_dict()
@@ -183,6 +186,7 @@ class AsphaltTasks:
                     "sequence_revision": revision,
                     "completed_steps": result.completed_steps,
                     "current_step": result.current_step,
+                    "wait_until": result.wait_until if result.status == RefillStatus.RUNNING else None,
                     "status": result.status.value,
                     "error": result.error,
                     "updated_at": firestore.SERVER_TIMESTAMP,
