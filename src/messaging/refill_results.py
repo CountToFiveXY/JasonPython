@@ -5,13 +5,16 @@ from pydantic import ValidationError
 
 from src.repositories.asphalt_tasks import AsphaltTasks
 from src.schemas.asphalt_tasks import RefillResult
+from src.services.asphalt_tasks import AsphaltTaskService, PUBLISH_TIMEOUT_SECONDS
 
 
 SUBSCRIPTION = "projects/jasonapp-xm0830/subscriptions/asphalt_task_results_sub"
 logger = logging.getLogger(__name__)
 
 
-def consume_results(subscriber: pubsub_v1.SubscriberClient, tasks: AsphaltTasks):
+def consume_results(
+    subscriber: pubsub_v1.SubscriberClient, tasks: AsphaltTasks, service: AsphaltTaskService
+):
     def receive(message):
         try:
             result = RefillResult.model_validate_json(message.data)
@@ -20,9 +23,11 @@ def consume_results(subscriber: pubsub_v1.SubscriberClient, tasks: AsphaltTasks)
             message.ack()
             return
         try:
-            tasks.apply(result)
+            next_run = tasks.apply(result)
+            if next_run is not None:
+                service.publish_run(next_run).result(timeout=PUBLISH_TIMEOUT_SECONDS)
         except Exception:
-            logger.exception("Could not save refill result %s", result.task_id)
+            logger.exception("Could not process Asphalt result %s", result.task_id)
             message.nack()
             return
         message.ack()

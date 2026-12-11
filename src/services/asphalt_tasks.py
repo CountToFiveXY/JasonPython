@@ -1,6 +1,7 @@
 """Publish remote Asphalt tasks to Google Cloud Pub/Sub."""
 
 import asyncio
+from concurrent.futures import Future
 import json
 import logging
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import pubsub_v1
 
 from src.schemas.asphalt_tasks import AsphaltTaskType, RefillResult, RefillStatus
-from src.repositories.asphalt_tasks import AsphaltTasks
+from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
 
 
 ASPHALT_TASKS_TOPIC = "asphalt_task_requests"
@@ -44,6 +45,10 @@ class AsphaltTaskService:
         self._windows_operations_topic = publisher.topic_path(project_id, WINDOWS_OPERATIONS_TOPIC)
         self._tasks = tasks
 
+    def publish_run(self, run: AsphaltRun) -> Future:
+        data = json.dumps({"type": run.task_type.value, "repeat": 1}, separators=(",", ":")).encode("utf-8")
+        return self._publisher.publish(self._topic, data, task_id=str(run.task_id))
+
     async def publish(
         self,
         task_type: AsphaltTaskType,
@@ -57,7 +62,6 @@ class AsphaltTaskService:
             repeat = 8 if repeat is None else repeat
             if not 1 <= repeat <= 99:
                 raise ValueError("repeat must be between 1 and 99")
-            payload["repeat"] = repeat
         elif repeat is not None:
             raise ValueError("repeat is only supported for REFILL_ADS and EVENT")
 
@@ -81,7 +85,10 @@ class AsphaltTaskService:
             else self._topic
         )
         try:
-            future = self._publisher.publish(topic, data, **attributes)
+            if task_type.supports_repeat:
+                future = self.publish_run(AsphaltRun(task_id, task_type, 1))
+            else:
+                future = self._publisher.publish(topic, data, **attributes)
             message_id = await asyncio.to_thread(
                 future.result,
                 timeout=PUBLISH_TIMEOUT_SECONDS,

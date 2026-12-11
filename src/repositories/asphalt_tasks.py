@@ -1,4 +1,5 @@
-from uuid import UUID
+from uuid import UUID, uuid5
+from dataclasses import dataclass
 
 from firebase_admin import firestore
 from google.cloud.firestore_v1 import Client
@@ -8,12 +9,26 @@ from src.schemas.asphalt_tasks import (
 )
 
 
+@dataclass(frozen=True)
+class AsphaltRun:
+    parent_id: UUID
+    task_type: AsphaltTaskType
+    number: int
+
+    @property
+    def task_id(self) -> UUID:
+        return uuid5(self.parent_id, str(self.number))
+
+
 class AsphaltTasks:
     def __init__(self, client: Client):
         self.client = client
 
     def _document(self, task_id: UUID):
         return self.client.collection("asphalt_tasks").document(str(task_id))
+
+    def _run_document(self, task_id: UUID):
+        return self.client.collection("asphalt_task_runs").document(str(task_id))
 
     @staticmethod
     def _stored_type(value: str) -> AsphaltTaskType:
@@ -30,23 +45,42 @@ class AsphaltTasks:
         }
         if repeat is not None:
             data["repeat"] = repeat
-        self._document(task_id).create(data)
+        if not task_type.supports_repeat or repeat is None:
+            self._document(task_id).create(data)
+            return
+        data["completed_runs"] = 0
+        batch = self.client.batch()
+        batch.create(self._document(task_id), data)
+        for number in range(1, repeat + 1):
+            run = AsphaltRun(task_id, task_type, number)
+            batch.create(self._run_document(run.task_id), {
+                "parent_id": str(task_id), "number": number, "type": task_type.value,
+            })
+        batch.commit()
 
     def get(self, task_id: UUID) -> AsphaltTaskSnapshot | None:
         data = self._document(task_id).get().to_dict()
         if data is None:
             return None
         return AsphaltTaskSnapshot(
-            task_id=task_id, type=self._stored_type(data["type"]), status=data["status"], error=data.get("error")
+            task_id=task_id, type=self._stored_type(data["type"]), status=data["status"],
+            error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs")
         )
 
-    def apply(self, result: RefillResult) -> None:
+    def apply(self, result: RefillResult) -> AsphaltRun | None:
+        run_data = self._run_document(result.task_id).get().to_dict()
+        if run_data is not None:
+            run = AsphaltRun(UUID(run_data["parent_id"]), self._stored_type(run_data["type"]), run_data["number"])
+            return self._apply_run(run, result)
+
         document = self._document(result.task_id)
 
         @firestore.transactional
         def update(transaction):
             data = document.get(transaction=transaction).to_dict()
             if data is None or data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
+                return
+            if "completed_runs" in data and result.status != RefillStatus.FAILED:
                 return
             if result.status == RefillStatus.QUEUED or data["status"] == result.status:
                 return
@@ -57,6 +91,43 @@ class AsphaltTasks:
             })
 
         update(self.client.transaction())
+        return None
+
+    def _apply_run(self, run: AsphaltRun, result: RefillResult) -> AsphaltRun | None:
+        document = self._document(run.parent_id)
+
+        @firestore.transactional
+        def update(transaction):
+            data = document.get(transaction=transaction).to_dict()
+            if data is None or data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
+                return None
+
+            completed = data["completed_runs"]
+            if result.status == RefillStatus.SUCCEEDED and completed == run.number:
+                # The previous delivery may have committed before publishing the successor.
+                return AsphaltRun(run.parent_id, run.task_type, completed + 1)
+            if run.number != completed + 1:
+                return None
+
+            status = result.status
+            if status == RefillStatus.SUCCEEDED:
+                completed += 1
+                if completed < data["repeat"]:
+                    status = RefillStatus.RUNNING
+            elif status not in (RefillStatus.RUNNING, RefillStatus.FAILED, RefillStatus.CANCELLED, RefillStatus.UNKNOWN):
+                return None
+
+            transaction.update(document, {
+                "completed_runs": completed,
+                "status": status.value,
+                "error": result.error,
+                "updated_at": firestore.SERVER_TIMESTAMP,
+            })
+            if result.status == RefillStatus.SUCCEEDED and status == RefillStatus.RUNNING:
+                return AsphaltRun(run.parent_id, run.task_type, completed + 1)
+            return None
+
+        return update(self.client.transaction())
 
     def recent(self) -> list[AsphaltTaskHistoryEntry]:
         collection = self.client.collection("asphalt_tasks")
@@ -72,7 +143,7 @@ class AsphaltTasks:
             data = doc.to_dict()
             entries.append(AsphaltTaskHistoryEntry(
                 task_id=UUID(doc.id), type=self._stored_type(data["type"]), status=data["status"],
-                error=data.get("error"), repeat=data.get("repeat"),
+                error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs"),
                 requested_at=data.get("created_at") or doc.create_time,
             ))
         return sorted(entries, key=lambda entry: entry.requested_at, reverse=True)[:10]

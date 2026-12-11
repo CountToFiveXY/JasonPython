@@ -20,6 +20,7 @@ from src.infrastructure.scheduler import (
     LocalSchedulerController,
     run_local_scheduler,
 )
+from src.services.asphalt_tasks import AsphaltTaskService
 from src.services.file_transfer import FileTransferService, UploadCodeError, read_upload_code
 from src.temporal.config import (
     TEMPORAL_ADDRESS,
@@ -63,7 +64,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if firestore_client is None:
             firestore_client = _create_firestore_client()
         result_subscriber = pubsub_v1.SubscriberClient()
-        result_stream = consume_results(result_subscriber, AsphaltTasks(firestore_client))
+        if not hasattr(app.state, "pubsub_publisher"):
+            app.state.pubsub_publisher = pubsub_v1.PublisherClient()
+        tasks = AsphaltTasks(firestore_client)
+        service = AsphaltTaskService(app.state.pubsub_publisher, firestore_client.project, tasks)
+        result_stream = consume_results(result_subscriber, tasks, service)
     except (DefaultCredentialsError, GoogleAPICallError) as exc:
         print(f"Refill result consumer unavailable: {exc}", flush=True)
     try:
@@ -200,7 +205,7 @@ def get_firestore(request: Request) -> FirestoreClient:
 
 
 def get_pubsub_publisher(request: Request) -> pubsub_v1.PublisherClient:
-    """The shared Pub/Sub publisher, created only when its API is used."""
+    """The Pub/Sub publisher shared by the API and result consumer."""
 
     try:
         if not hasattr(request.app.state, "pubsub_publisher"):

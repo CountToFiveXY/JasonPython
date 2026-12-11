@@ -65,8 +65,9 @@ class RefillResult(BaseModel):
 
 class AsphaltTaskSnapshot(RefillResult):
     type: AsphaltTaskType
+    repeat: int | None = None
+    completed_runs: int | None = None
 
 
 class AsphaltTaskHistoryEntry(AsphaltTaskSnapshot):
     requested_at: datetime
-    repeat: int | None = None

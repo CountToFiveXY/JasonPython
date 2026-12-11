@@ -2,7 +2,7 @@ import json
 import unittest
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -11,8 +11,8 @@ from pydantic import ValidationError
 
 from src.routers.asphalt_tasks import publish_task
 from src.messaging.refill_results import SUBSCRIPTION, consume_results
-from src.repositories.asphalt_tasks import AsphaltTasks
-from src.schemas.asphalt_tasks import AsphaltTaskRequest, AsphaltTaskType, RefillStatus
+from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
+from src.schemas.asphalt_tasks import AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
 from src.services.asphalt_tasks import (
     AsphaltTaskService,
 )
@@ -50,14 +50,16 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         task_id = uuid4()
         tasks = AsphaltTasks(client)
 
-        tasks.create(task_id, AsphaltTaskType.REFILL_ADS, 8)
+        tasks.create(task_id, AsphaltTaskType.REFILL_ADS, 2)
 
-        client.collection.assert_called_once_with("asphalt_tasks")
-        collection.document.assert_called_once_with(str(task_id))
-        data = document.create.call_args.args[0]
+        writes = client.batch.return_value.create.call_args_list
+        data = writes[0].args[1]
+        self.assertEqual([write.args[1]["number"] for write in writes[1:]], [1, 2])
+        client.batch.return_value.commit.assert_called_once()
+        self.assertEqual(data["completed_runs"], 0)
         self.assertEqual(data["type"], "REFILL_ADS")
         self.assertEqual(data["status"], "QUEUED")
-        self.assertEqual(data["repeat"], 8)
+        self.assertEqual(data["repeat"], 2)
 
         document.get.return_value.to_dict.return_value = data
         result = tasks.get(task_id)
@@ -86,7 +88,8 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
 
     def test_consumer_acknowledges_only_after_storing_result(self):
         subscriber, tasks = Mock(), Mock()
-        consume_results(subscriber, tasks)
+        service = Mock()
+        consume_results(subscriber, tasks, service)
         self.assertEqual(subscriber.subscribe.call_args.args, (SUBSCRIPTION,))
         callback = subscriber.subscribe.call_args.kwargs["callback"]
         task_id = uuid4()
@@ -108,6 +111,55 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             callback(retry)
         retry.ack.assert_not_called()
         retry.nack.assert_called_once()
+
+    def test_repeated_task_counts_only_current_run_and_stops_on_failure(self):
+        for terminal in (RefillStatus.SUCCEEDED, RefillStatus.FAILED, RefillStatus.CANCELLED):
+            with self.subTest(terminal=terminal), patch(
+                "src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn
+            ):
+                client = Mock()
+                tasks = AsphaltTasks(client)
+                parent = uuid4()
+                first = AsphaltRun(parent, AsphaltTaskType.EVENT, 1)
+                second = AsphaltRun(parent, AsphaltTaskType.EVENT, 2)
+                data = {"status": "QUEUED", "completed_runs": 0, "repeat": 2}
+                parent_doc = client.collection.return_value.document.return_value
+                parent_doc.get.return_value.to_dict.return_value = data
+                update = client.transaction.return_value.update
+                update.side_effect = lambda _, fields: data.update(fields)
+
+                def apply(run, status):
+                    return tasks._apply_run(run, RefillResult(task_id=run.task_id, status=status))
+
+                self.assertIsNone(apply(second, RefillStatus.SUCCEEDED))
+                self.assertEqual(apply(first, RefillStatus.SUCCEEDED), second)
+                self.assertEqual(apply(first, RefillStatus.SUCCEEDED), second)
+                self.assertEqual(data["completed_runs"], 1)
+                self.assertEqual(data["status"], "RUNNING")
+                update.assert_called_once()
+                self.assertIsNone(apply(second, terminal))
+                self.assertEqual(data["completed_runs"], 2 if terminal == RefillStatus.SUCCEEDED else 1)
+                self.assertEqual(data["status"], terminal.value)
+                self.assertIsNone(apply(second, RefillStatus.SUCCEEDED))
+                self.assertEqual(update.call_count, 2)
+
+    def test_result_redelivery_retries_dispatch_before_ack(self):
+        subscriber, tasks, service = Mock(), Mock(), Mock()
+        consume_results(subscriber, tasks, service)
+        callback = subscriber.subscribe.call_args.kwargs["callback"]
+        run = AsphaltRun(uuid4(), AsphaltTaskType.EVENT, 2)
+        tasks.apply.return_value = run
+        payload = RefillResult(task_id=uuid4(), status="SUCCEEDED").model_dump_json()
+        first, retry = Mock(data=payload), Mock(data=payload)
+        service.publish_run.return_value.result.side_effect = [TimeoutError(), "published"]
+
+        with self.assertLogs("src.messaging.refill_results", level="ERROR"):
+            callback(first)
+        first.ack.assert_not_called()
+        first.nack.assert_called_once()
+        callback(retry)
+        retry.ack.assert_called_once()
+        self.assertEqual([call.args for call in service.publish_run.call_args_list], [(run,), (run,)])
 
     async def test_publishes_reset_with_one_field(self) -> None:
         publisher = FakePublisher()
@@ -153,12 +205,10 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(published.repeat, 12)
         tasks.create.assert_called_once_with(published.task_id, AsphaltTaskType.REFILL_ADS, 12)
         self.assertIsNotNone(published.task_id)
-        self.assertEqual(publisher.attributes, [{"task_id": str(published.task_id)}])
+        first = AsphaltRun(published.task_id, AsphaltTaskType.REFILL_ADS, 1)
+        self.assertEqual(publisher.attributes, [{"task_id": str(first.task_id)}])
         self.assertEqual(len(publisher.calls), 1)
-        self.assertEqual(
-            json.loads(publisher.calls[0][1]),
-            {"type": "REFILL_ADS", "repeat": 12},
-        )
+        self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "REFILL_ADS", "repeat": 1})
 
     async def test_publishes_start_game_as_one_message(self) -> None:
         publisher = FakePublisher()
