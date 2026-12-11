@@ -36,9 +36,12 @@ The API returns `202 Accepted` after Pub/Sub acknowledges the publish:
 The initial publish queues the whole command for ordinary tasks, or the first
 run for `EVENT` and `REFILL_ADS`. For a repeated task, the HTTP response contains
 the parent `task_id`, requested `repeat`, and the first Pub/Sub `message_id`.
-Each run uses `repeat: 1` and carries its own stable `task_id` in the Pub/Sub
-message attributes. JasonPython maps each run ID to its parent and run number
-in Firestore.
+Each run uses `repeat: 1`. Its Pub/Sub `task_id` attribute and Firestore
+document key use the parent UUID followed by `-r` and the one-based run
+number, for example `<task_id>-r3`. The worker logs that identifier and
+publishes it as `run_id`, with the parent UUID as `task_id` in its result.
+Existing UUIDv5 runs keep their original IDs. Deploy the updated worker
+before submitting new batches through the updated backend.
 
 `GET /v1/asphalt-tasks/{task_id}` reports the tracked task's type and status.
 For repeated tasks, it includes `repeat` and `completed_runs`. A parent is
@@ -114,6 +117,14 @@ The clients poll by parent ID. Progress extends the wait for a final result,
 and a built-in one-click action proceeds to its next step only after the parent succeeds.
 Tracked tasks already in progress when upgrading retain their existing
 one-message result handling. The current worker supports both message formats.
+
+### Per-run timing
+
+`GET /v1/asphalt-tasks/{task_id}/runs` lists Event and Refill runs in order.
+Each row has a `number` and a display `run_id` such as `<task_id>-r1`.
+The Windows worker sends `start_time` and `finish_time` as UTC timestamps
+on the existing results topic. A field is omitted until it is available.
+Older worker results may have neither timestamp.
 
 ## Overnight batch actions
 

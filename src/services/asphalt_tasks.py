@@ -47,7 +47,7 @@ class AsphaltTaskService:
 
     def publish_run(self, run: AsphaltRun) -> Future:
         data = json.dumps({"type": run.task_type.value, "repeat": 1}, separators=(",", ":")).encode("utf-8")
-        return self._publisher.publish(self._topic, data, task_id=str(run.task_id))
+        return self._publisher.publish(self._topic, data, task_id=run.run_id)
 
     async def publish_sequence(self, request: AsphaltSequenceRequest) -> None:
         try:

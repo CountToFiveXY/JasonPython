@@ -11,6 +11,7 @@ from src.dependencies import get_asphalt_task_service
 from src.infrastructure.clients import get_firestore
 from src.repositories.asphalt_tasks import AsphaltTasks
 from src.schemas.asphalt_tasks import (
+    AsphaltRunTiming,
     AsphaltSequenceRequest,
     AsphaltSequenceResponse,
     AsphaltTaskRequest,
@@ -82,4 +83,15 @@ async def refill_status(
         raise HTTPException(status_code=503, detail="Refill status is unavailable.") from exc
     if result is None:
         raise HTTPException(status_code=404, detail="Refill task not found.")
+    return result
+
+
+@router.get("/{task_id}/runs", response_model_exclude_none=True)
+async def run_timings(task_id: UUID, client: Client = Depends(get_firestore)) -> list[AsphaltRunTiming]:
+    try:
+        result = await asyncio.to_thread(AsphaltTasks(client).run_timings, task_id)
+    except GoogleAPICallError as exc:
+        raise HTTPException(status_code=503, detail="Run times are unavailable.") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Asphalt task not found.")
     return result

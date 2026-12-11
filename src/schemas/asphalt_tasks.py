@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 
 class AsphaltTaskType(str, Enum):
@@ -86,6 +86,9 @@ class RefillResult(BaseModel):
     task_id: UUID
     status: RefillStatus
     error: str | None = Field(default=None, max_length=500)
+    run_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}-r[1-9][0-9]?$")
+    start_time: AwareDatetime | None = None
+    finish_time: AwareDatetime | None = None
     sequence_revision: int | None = Field(default=None, ge=1)
     completed_steps: int | None = Field(default=None, ge=0)
     current_step: str | None = Field(default=None, max_length=100)
@@ -101,3 +104,10 @@ class AsphaltTaskSnapshot(RefillResult):
 
 class AsphaltTaskHistoryEntry(AsphaltTaskSnapshot):
     requested_at: datetime
+
+
+class AsphaltRunTiming(BaseModel):
+    run_id: str
+    number: int
+    start_time: AwareDatetime | None = None
+    finish_time: AwareDatetime | None = None

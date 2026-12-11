@@ -129,7 +129,7 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
                 update.side_effect = lambda _, fields: data.update(fields)
 
                 def apply(run, status):
-                    return tasks._apply_run(run, RefillResult(task_id=run.task_id, status=status))
+                    return tasks._apply_run(run, RefillResult(task_id=run.parent_id, run_id=run.run_id, status=status))
 
                 self.assertIsNone(apply(second, RefillStatus.SUCCEEDED))
                 self.assertEqual(apply(first, RefillStatus.SUCCEEDED), second)
@@ -142,6 +142,53 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["status"], terminal.value)
                 self.assertIsNone(apply(second, RefillStatus.SUCCEEDED))
                 self.assertEqual(update.call_count, 2)
+
+    def test_run_timestamps_survive_out_of_order_and_duplicate_results(self):
+        client = Mock()
+        tasks = AsphaltTasks(client)
+        run = AsphaltRun(uuid4(), AsphaltTaskType.REFILL_ADS, 1)
+        parent, child = Mock(), Mock()
+        client.collection.side_effect = lambda name: Mock(
+            **{"document.return_value": parent if name == "asphalt_tasks" else child}
+        )
+        batch = {"type": "REFILL_ADS", "status": "RUNNING", "repeat": 1,
+                 "completed_runs": 0, "readable_run_ids": True}
+        timing = {"parent_id": str(run.parent_id), "type": "REFILL_ADS", "number": 1}
+        parent.get.return_value.to_dict.return_value = batch
+        child.get.return_value.to_dict.return_value = timing
+        client.transaction.return_value.update.side_effect = lambda _, fields: batch.update(fields)
+        client.transaction.return_value.set.side_effect = lambda _, fields, **kwargs: timing.update(fields)
+        start = datetime.now(timezone.utc)
+        finish = start + timedelta(seconds=12)
+
+        with patch("src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn):
+            tasks.apply(RefillResult(task_id=run.parent_id, run_id=run.run_id, status="SUCCEEDED", finish_time=finish))
+            tasks.apply(RefillResult(task_id=run.parent_id, run_id=run.run_id, status="RUNNING", start_time=start))
+            tasks.apply(RefillResult(
+                task_id=run.parent_id, run_id=run.run_id, status="RUNNING", start_time=start + timedelta(seconds=1)
+            ))
+
+        client.get_all.return_value = [Mock(id=run.run_id, **{"to_dict.return_value": timing})]
+        (row,) = tasks.run_timings(run.parent_id)
+        self.assertEqual(row.run_id, f"{run.parent_id}-r1")
+        self.assertEqual(row.start_time, start)
+        self.assertEqual(row.finish_time, finish)
+        self.assertEqual(batch["status"], "SUCCEEDED")
+        self.assertEqual(batch["completed_runs"], 1)
+
+    def test_legacy_run_progress_keeps_uuid_for_next_dispatch(self):
+        tasks = AsphaltTasks(Mock())
+        run = AsphaltRun(uuid4(), AsphaltTaskType.EVENT, 1, legacy=True)
+        lookup = tasks.client.collection.return_value.document.return_value
+        lookup.get.return_value.to_dict.return_value = {
+            "parent_id": str(run.parent_id), "type": "EVENT", "number": 1,
+            "status": "RUNNING", "completed_runs": 0, "repeat": 2,
+        }
+        result = RefillResult(task_id=run.run_id, status="SUCCEEDED")
+        with patch("src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn):
+            next_run = tasks.apply(result)
+        self.assertEqual(next_run, AsphaltRun(run.parent_id, AsphaltTaskType.EVENT, 2, legacy=True))
+        self.assertNotIn("r", next_run.run_id)
 
     def test_result_redelivery_retries_dispatch_before_ack(self):
         subscriber, tasks, service = Mock(), Mock(), Mock()
@@ -251,7 +298,7 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         tasks.create.assert_called_once_with(published.task_id, AsphaltTaskType.REFILL_ADS, 12)
         self.assertIsNotNone(published.task_id)
         first = AsphaltRun(published.task_id, AsphaltTaskType.REFILL_ADS, 1)
-        self.assertEqual(publisher.attributes, [{"task_id": str(first.task_id)}])
+        self.assertEqual(publisher.attributes, [{"task_id": first.run_id}])
         self.assertEqual(len(publisher.calls), 1)
         self.assertEqual(json.loads(publisher.calls[0][1]), {"type": "REFILL_ADS", "repeat": 1})
 

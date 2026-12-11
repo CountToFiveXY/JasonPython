@@ -1,11 +1,11 @@
 from uuid import UUID, uuid5
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from firebase_admin import firestore
 from google.cloud.firestore_v1 import Client
 
 from src.schemas.asphalt_tasks import (
-    AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
+    AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
 )
 
 
@@ -15,9 +15,13 @@ class AsphaltRun:
     task_type: AsphaltTaskType
     number: int
 
+    legacy: bool = False
+
     @property
-    def task_id(self) -> UUID:
-        return uuid5(self.parent_id, str(self.number))
+    def run_id(self) -> str:
+        if self.legacy:
+            return str(uuid5(self.parent_id, str(self.number)))
+        return f"{self.parent_id}-r{self.number}"
 
 
 class AsphaltTasks:
@@ -27,8 +31,8 @@ class AsphaltTasks:
     def _document(self, task_id: UUID):
         return self.client.collection("asphalt_tasks").document(str(task_id))
 
-    def _run_document(self, task_id: UUID):
-        return self.client.collection("asphalt_task_runs").document(str(task_id))
+    def _run_document(self, run_id: str):
+        return self.client.collection("asphalt_task_runs").document(run_id)
 
     @staticmethod
     def _stored_type(value: str) -> AsphaltTaskType:
@@ -49,11 +53,12 @@ class AsphaltTasks:
             self._document(task_id).create(data)
             return
         data["completed_runs"] = 0
+        data["readable_run_ids"] = True
         batch = self.client.batch()
         batch.create(self._document(task_id), data)
         for number in range(1, repeat + 1):
             run = AsphaltRun(task_id, task_type, number)
-            batch.create(self._run_document(run.task_id), {
+            batch.create(self._run_document(run.run_id), {
                 "parent_id": str(task_id), "number": number, "type": task_type.value,
             })
         batch.commit()
@@ -96,11 +101,41 @@ class AsphaltTasks:
             **self._sequence_fields(data),
         )
 
+    def run_timings(self, task_id: UUID) -> list[AsphaltRunTiming] | None:
+        data = self._document(task_id).get().to_dict()
+        if data is None:
+            return None
+        task_type = self._stored_type(data["type"])
+        if not task_type.supports_repeat or "completed_runs" not in data:
+            return []
+
+        runs = [AsphaltRun(task_id, task_type, number, legacy=not data.get("readable_run_ids"))
+                for number in range(1, data["repeat"] + 1)]
+        documents = self.client.get_all([self._run_document(run.run_id) for run in runs])
+        timings = {document.id: document.to_dict() or {} for document in documents}
+        return [
+            AsphaltRunTiming(
+                run_id=run.run_id, number=run.number,
+                start_time=timings.get(run.run_id, {}).get("start_time"),
+                finish_time=timings.get(run.run_id, {}).get("finish_time"),
+            )
+            for run in runs
+        ]
+
     def apply(self, result: RefillResult) -> AsphaltRun | None:
-        run_data = self._run_document(result.task_id).get().to_dict()
+        wire_id = result.run_id or str(result.task_id)
+        run_data = self._run_document(wire_id).get().to_dict()
         if run_data is not None:
-            run = AsphaltRun(UUID(run_data["parent_id"]), self._stored_type(run_data["type"]), run_data["number"])
-            return self._apply_run(run, result)
+            parent = UUID(run_data["parent_id"])
+            if result.run_id is not None and parent != result.task_id:
+                return None
+            run = AsphaltRun(parent, self._stored_type(run_data["type"]), run_data["number"],
+                             legacy=result.run_id is None)
+            if wire_id == run.run_id:
+                return self._apply_run(run, result)
+            return None
+        if result.run_id is not None:
+            return None
 
         document = self._document(result.task_id)
 
@@ -148,16 +183,28 @@ class AsphaltTasks:
     def _apply_run(self, run: AsphaltRun, result: RefillResult) -> AsphaltRun | None:
         document = self._document(run.parent_id)
 
+        run_document = self._run_document(run.run_id)
+        time_fields = {
+            key: value for key, value in (
+                ("start_time", result.start_time), ("finish_time", result.finish_time)
+            ) if value is not None
+        }
+
         @firestore.transactional
         def update(transaction):
             data = document.get(transaction=transaction).to_dict()
+            if time_fields:
+                recorded = run_document.get(transaction=transaction).to_dict() or {}
+                missing = {key: value for key, value in time_fields.items() if key not in recorded}
+                if missing:
+                    transaction.set(run_document, missing, merge=True)
             if data is None or data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
                 return None
 
             completed = data["completed_runs"]
             if result.status == RefillStatus.SUCCEEDED and completed == run.number:
                 # The previous delivery may have committed before publishing the successor.
-                return AsphaltRun(run.parent_id, run.task_type, completed + 1)
+                return replace(run, number=completed + 1)
             if run.number != completed + 1:
                 return None
 
@@ -176,7 +223,7 @@ class AsphaltTasks:
                 "updated_at": firestore.SERVER_TIMESTAMP,
             })
             if result.status == RefillStatus.SUCCEEDED and status == RefillStatus.RUNNING:
-                return AsphaltRun(run.parent_id, run.task_type, completed + 1)
+                return replace(run, number=completed + 1)
             return None
 
         return update(self.client.transaction())
