@@ -14,6 +14,7 @@ from src.repositories.asphalt_tasks import AsphaltTasks
 
 
 ASPHALT_TASKS_TOPIC = "asphalt_task_requests"
+WINDOWS_OPERATIONS_TOPIC = "windows_operations"
 PUBLISH_TIMEOUT_SECONDS = 10
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class AsphaltTaskService:
     ) -> None:
         self._publisher = publisher
         self._topic = publisher.topic_path(project_id, ASPHALT_TASKS_TOPIC)
+        self._windows_operations_topic = publisher.topic_path(project_id, WINDOWS_OPERATIONS_TOPIC)
         self._tasks = tasks
 
     async def publish(
@@ -49,7 +51,8 @@ class AsphaltTaskService:
         *,
         track_completion: bool = False,
     ) -> PublishedAsphaltTask:
-        payload: dict[str, str | int] = {"type": task_type.value}
+        command_type = AsphaltTaskType.GAME_MODE if task_type is AsphaltTaskType.MUTE else task_type
+        payload: dict[str, str | int] = {"type": command_type.value}
         task_id = uuid4()
         if task_type.supports_repeat:
             repeat = 8 if repeat is None else repeat
@@ -65,7 +68,7 @@ class AsphaltTaskService:
         ).encode("utf-8")
 
         try:
-            await asyncio.to_thread(self._tasks.create, task_id, task_type, repeat)
+            await asyncio.to_thread(self._tasks.create, task_id, command_type, repeat)
         except GoogleAPICallError as exc:
             raise AsphaltTaskPublishError("Could not record the task. The task was not sent.") from exc
 
@@ -73,8 +76,9 @@ class AsphaltTaskService:
             AsphaltTaskType.REFILL_ADS, AsphaltTaskType.PACKS, AsphaltTaskType.START_GAME, AsphaltTaskType.WINDOW
         )
         attributes = {"task_id": str(task_id)} if tracked else {}
+        topic = self._windows_operations_topic if command_type is AsphaltTaskType.GAME_MODE else self._topic
         try:
-            future = self._publisher.publish(self._topic, data, **attributes)
+            future = self._publisher.publish(topic, data, **attributes)
             message_id = await asyncio.to_thread(
                 future.result,
                 timeout=PUBLISH_TIMEOUT_SECONDS,
@@ -99,7 +103,7 @@ class AsphaltTaskService:
         return PublishedAsphaltTask(
             type=task_type,
             repeat=repeat,
-            topic=self._topic,
+            topic=topic,
             message_id=message_id,
             task_id=task_id if tracked else None,
         )

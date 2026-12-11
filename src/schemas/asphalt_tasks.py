@@ -15,7 +15,8 @@ class AsphaltTaskType(str, Enum):
     CLOSE_GAME = "CLOSE_GAME"
     WINDOW = "WINDOW"
     EVENT = "EVENT"
-    MUTE = "MUTE"
+    GAME_MODE = "GAME_MODE"
+    MUTE = "MUTE"  # Legacy API and history value.
 
     @property
     def supports_repeat(self) -> bool:
