@@ -37,7 +37,7 @@ def upload_closed_hours(spool, service, bucket, stop, spool_lock):
                 with path.open("rb") as contents:
                     response = session.post(
                         f"https://storage.googleapis.com/upload/storage/v1/b/{bucket}/o",
-                        params={"uploadType": "media", "name": f"{service}/{path.name}",
+                        params={"uploadType": "media", "name": f"{service}-{path.name}",
                                 "ifGenerationMatch": 0},
                         headers={"Content-Type": "text/plain; charset=utf-8"},
                         data=contents,
@@ -60,9 +60,10 @@ def main():
     parser.add_argument("log_id", choices=("jasonui", "jasonpython"))
     parser.add_argument("--echo", action="store_true")
     args = parser.parse_args()
-    bucket = os.environ["JASON_LOG_STORAGE_BUCKET"]
-    service = {"jasonui": "ui", "jasonpython": "python"}[args.log_id]
-    spool = Path.home() / ".cache" / "jasonapp" / "hourly-logs" / service
+    bucket = os.environ.get("JASON_LOG_STORAGE_BUCKET", "jasonapp_logs")
+    service = args.log_id
+    spool_name = {"jasonui": "ui", "jasonpython": "python"}[service]
+    spool = Path.home() / ".cache" / "jasonapp" / "hourly-logs" / spool_name
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)
     stop = Event()
     spool_lock = Lock()

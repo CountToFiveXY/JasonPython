@@ -249,7 +249,8 @@ require_command redis-cli
 require_command nc
 require_command shasum
 prepare_python_environment
-if [[ -n "${JASON_LOG_STORAGE_BUCKET:-}" ]]; then
+export JASON_LOG_STORAGE_BUCKET="${JASON_LOG_STORAGE_BUCKET-jasonapp_logs}"
+if [[ -n "$JASON_LOG_STORAGE_BUCKET" ]]; then
     export PYTHONUNBUFFERED=1
     exec > >("$python_bin" "$project_dir/scripts/cloud_logs.py" jasonpython --echo) 2>&1
 fi
