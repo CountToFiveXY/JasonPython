@@ -206,28 +206,24 @@ track responds with HTTP `404 Not Found`.
 
 ## Caching
 
-Reading a map costs four Firestore round trips, so `GET` results are cached in
-Redis under `gauntlet:maps`, `gauntlet:cars`, and
-`gauntlet:map:{map_id}`. A warm read is roughly a thousand times faster than
-a cold one.
+Gauntlet caches the map list, track selector details, car roster, individual
+map details, and each track's ranked times in Redis. A warm selector or
+leaderboard request can be served without reading Firestore. A lap edit clears
+the roster and the edited track's times, so other tracks keep their cached
+results. Map creation clears the map list and track selector.
 
-Writes through this API clear the keys they affect. That alone is not enough,
-because maps and tracks are also edited directly in the Firebase console, and
-those edits never reach this API. So the cache is kept honest by change data
-capture: `GauntletCacheWatcher` in `src/infrastructure/gauntlet_cache_watcher.py`
-subscribes to Firestore itself — the `maps` collection and the `tracks` and
-`times` collection groups — and clears the keys a changed document makes stale,
-whoever wrote it. A console edit reaches the app in about a tenth of a second.
+Gauntlet cache entries expire after 30 days by default. Set
+`GAUNTLET_CACHE_TTL_SECONDS` to override the duration, or use `0` to disable
+expiration. The legacy `LEADERBOARD_CACHE_TTL_SECONDS` setting applies when
+the new setting is unset.
 
-The listener runs inside the API process rather than as a Cloud Function
-trigger, because a function running in Google's cloud cannot reach a Redis
-listening on `127.0.0.1`.
-
-`GAUNTLET_CACHE_TTL_SECONDS` (default 300; falls back to the legacy
-`LEADERBOARD_CACHE_TTL_SECONDS` setting) is the backstop for anything the
-listener misses, such as changes made while the API is stopped. Without
-Firestore credentials the API still starts, and the cache falls back to
-expiring on that TTL alone.
+The API listens for direct Firestore edits by default. The map collection's
+initial snapshot warms the Redis map list, and subsequent snapshots replace it.
+The API also refills the map list after creating a map and refreshes it halfway
+through the configured TTL while running. Track and lap-time changes invalidate
+affected entries, which are rebuilt on demand. Each listener reads its initial
+result set on startup. Set `GAUNTLET_WATCH_FIRESTORE=false` to turn off
+listeners and background refresh.
 
 ## Storage layout
 

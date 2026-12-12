@@ -6,9 +6,11 @@ from src.services.gauntlet import (
     CARS_CACHE_KEY,
     MAPS_CACHE_KEY,
     cache_keys_for_path,
-    map_cache_key,
+    TRACKS_CACHE_KEY,
+    _map_details_cache_key,
+    _track_times_cache_key,
 )
-from tests.test_gauntlet import FakeFirestore, FakeRedis
+from tests.test_gauntlet import FakeFirestore, FakeRedis, FakeSnapshot
 
 
 class FakeReference:
@@ -27,19 +29,19 @@ class CacheKeyTests(unittest.TestCase):
     def test_a_changed_map_clears_the_list_and_that_map(self) -> None:
         self.assertEqual(
             cache_keys_for_path("maps/new-york"),
-            [MAPS_CACHE_KEY, map_cache_key("new-york")],
+            [MAPS_CACHE_KEY, TRACKS_CACHE_KEY, _map_details_cache_key("new-york")],
         )
 
     def test_a_changed_track_clears_its_map(self) -> None:
         self.assertEqual(
             cache_keys_for_path("maps/new-york/tracks/the-tunnel"),
-            [map_cache_key("new-york")],
+            [TRACKS_CACHE_KEY, _map_details_cache_key("new-york")],
         )
 
     def test_a_changed_time_clears_its_map_and_the_car_roster(self) -> None:
         self.assertEqual(
             cache_keys_for_path("maps/new-york/tracks/the-tunnel/times/c2"),
-            [map_cache_key("new-york"), CARS_CACHE_KEY],
+            [CARS_CACHE_KEY, _track_times_cache_key("new-york", "the-tunnel")],
         )
 
     def test_documents_of_other_features_clear_nothing(self) -> None:
@@ -53,12 +55,32 @@ class CacheWatcherTests(unittest.IsolatedAsyncioTestCase):
             FakeFirestore(), redis, asyncio.get_running_loop()
         )
 
+    async def test_map_snapshots_fill_and_replace_the_cached_list(self) -> None:
+        redis = FakeRedis()
+        redis.values[TRACKS_CACHE_KEY] = "[]"
+        watcher = await self.watcher(redis)
+        change = FakeChange("maps/rome")
+
+        watcher.handle_maps(
+            [FakeSnapshot({"id": "rome", "name": "Rome", "tracks": []})],
+            [change],
+            None,
+        )
+        await asyncio.sleep(0.01)
+
+        self.assertIn("Rome", redis.values[MAPS_CACHE_KEY])
+        self.assertNotIn(TRACKS_CACHE_KEY, redis.values)
+
+        watcher.handle_maps([], [change], None)
+        await asyncio.sleep(0.01)
+        self.assertEqual(redis.values[MAPS_CACHE_KEY], "[]")
+
     async def test_an_edit_made_outside_the_api_clears_the_cache(self) -> None:
         redis = FakeRedis()
         redis.values = {
             MAPS_CACHE_KEY: "[]",
-            map_cache_key("auckland"): "{}",
-            map_cache_key("rome"): "{}",
+            _map_details_cache_key("auckland"): "{}",
+            _map_details_cache_key("rome"): "{}",
         }
         watcher = await self.watcher(redis)
 
@@ -68,9 +90,9 @@ class CacheWatcherTests(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0.01)
 
-        self.assertNotIn(map_cache_key("auckland"), redis.values)
+        self.assertNotIn(_map_details_cache_key("auckland"), redis.values)
         # Untouched maps keep their cached copy.
-        self.assertIn(map_cache_key("rome"), redis.values)
+        self.assertIn(_map_details_cache_key("rome"), redis.values)
         self.assertIn(MAPS_CACHE_KEY, redis.values)
 
     async def test_changes_elsewhere_in_firestore_are_ignored(self) -> None:
@@ -88,8 +110,8 @@ class CacheWatcherTests(unittest.IsolatedAsyncioTestCase):
         redis.values = {
             MAPS_CACHE_KEY: "[]",
             CARS_CACHE_KEY: "[]",
-            map_cache_key("rome"): "{}",
-            map_cache_key("paris"): "{}",
+            _track_times_cache_key("rome", "roman-tumble"): "[]",
+            _map_details_cache_key("paris"): "{}",
         }
         watcher = await self.watcher(redis)
 

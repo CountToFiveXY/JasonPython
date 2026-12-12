@@ -150,8 +150,9 @@ stores each code-to-URL mapping with an atomic `SET ... NX` command so an
 existing code cannot be overwritten.
 `src/infrastructure/clients.py` manages the Redis client and shared Pub/Sub publisher for
 FastAPI. It also connects FastAPI to Temporal Server and Firestore,
-and starts `src/infrastructure/gauntlet_cache_watcher.py`, which listens to Firestore and
-clears cached Gauntlet reads when their documents change.
+and starts `src/infrastructure/gauntlet_cache_watcher.py` by default to
+refresh the cached map list and invalidate affected entries on Firestore
+edits. Set `GAUNTLET_WATCH_FIRESTORE=false` to disable it.
 `src/temporal/worker.py` registers the capability-specific workflows and
 activities under `src/temporal/workflows/` and `src/temporal/activities/`.
 `src/messaging/worker.py` consumes Pub/Sub order success events and signals the matching

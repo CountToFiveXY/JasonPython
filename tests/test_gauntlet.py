@@ -238,7 +238,16 @@ class GauntletServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cached_times.times["one"], first_times.times["one"])
         self.assertIn(MAPS_CACHE_KEY, redis.values)
         self.assertIn(CARS_CACHE_KEY, redis.values)
-        self.assertIn("gauntlet:map:new-york", redis.values)
+        self.assertIn("gauntlet:map-details:new-york", redis.values)
+
+    async def test_track_selector_reuses_track_details_across_service_instances(self) -> None:
+        redis = FakeRedis()
+        service = GauntletService(self.firestore, redis)
+        await service.create_map("New York", ["One"])
+        expected = await service.list_tracks()
+
+        other_service = GauntletService(FakeFirestore(), redis)
+        self.assertEqual(await other_service.list_tracks(), expected)
 
     async def test_lap_writes_invalidate_cached_leaderboard_and_cars(self) -> None:
         redis = FakeRedis()
@@ -247,10 +256,11 @@ class GauntletServiceTests(unittest.IsolatedAsyncioTestCase):
         await service.list_cars()
         await service.map_times("new-york")
 
-        await service.record_lap_time("new-york", "one", "C2", 19.62)
+        result = await service.record_lap_time("new-york", "one", "C2", 19.62)
 
         self.assertNotIn(CARS_CACHE_KEY, redis.values)
-        self.assertNotIn("gauntlet:map:new-york", redis.values)
+        self.assertIn("gauntlet:track-times:new-york:two", redis.values)
+        self.assertEqual((await service.map_times("new-york")).times["one"], result.times)
 
     async def test_lists_maps_without_a_release_order_last_by_name(self) -> None:
         await self.service.create_map("Tokyo", ["One", "Two"])

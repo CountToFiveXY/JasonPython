@@ -156,7 +156,7 @@ foreground process open in its own terminal.
 
 ```bash
 export REDIS_DATA_DIR=/Users/sword23/Workspace/redis  # Select the directory for dump.rdb.
-redis-server --daemonize yes --dir "$REDIS_DATA_DIR" --dbfilename dump.rdb  # Start Redis with persistent snapshot storage.
+redis-server --daemonize yes --dir "$REDIS_DATA_DIR" --dbfilename dump.rdb --maxmemory 100mb  # Enable snapshots and cap Redis memory.
 redis-cli ping  # Confirm Redis is running; it should return PONG.
 ```
 

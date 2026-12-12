@@ -46,7 +46,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis = redis_client
     app.state.temporal = temporal_client
     app.state.order_temporal = order_temporal_client
-    app.state.cache_watcher = _start_cache_watcher(app, redis_client)
+    # A new listener reads its initial result set on every process startup.
+    app.state.cache_watcher = (
+        _start_cache_watcher(app, redis_client)
+        if os.getenv("GAUNTLET_WATCH_FIRESTORE", "true").lower() in {"1", "true"}
+        else None
+    )
     app.state.scheduler_controller = scheduler_controller
     app.state.file_transfer = FileTransferService(
         load_upload_code=lambda: _read_upload_code(app),
@@ -84,7 +89,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.local_scheduler.cancel()
         await asyncio.gather(app.state.local_scheduler, return_exceptions=True)
         if app.state.cache_watcher is not None:
-            app.state.cache_watcher.stop()
+            await app.state.cache_watcher.stop()
         if hasattr(app.state, "pubsub_publisher"):
             with suppress(Exception):
                 await asyncio.to_thread(app.state.pubsub_publisher.stop)

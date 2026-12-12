@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, GoogleAPICallError
 from google.cloud.firestore_v1 import Client as FirestoreClient
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -19,24 +19,25 @@ MAP_COLLECTION = os.getenv("FIRESTORE_MAP_COLLECTION", "maps")
 TRACK_COLLECTION = "tracks"
 LAP_TIME_COLLECTION = "times"
 GAUNTLET_CACHE_TTL_SECONDS = int(
-    os.getenv("GAUNTLET_CACHE_TTL_SECONDS", os.getenv("LEADERBOARD_CACHE_TTL_SECONDS", "300"))
+    os.getenv("GAUNTLET_CACHE_TTL_SECONDS", os.getenv("LEADERBOARD_CACHE_TTL_SECONDS", "2592000"))
 )
 MAPS_CACHE_KEY = "gauntlet:maps"
+TRACKS_CACHE_KEY = "gauntlet:tracks"
 CARS_CACHE_KEY = "gauntlet:cars"
 
 
-def map_cache_key(map_id: str) -> str:
-    return f"gauntlet:map:{map_id}"
+def _map_details_cache_key(map_id: str) -> str:
+    return f"gauntlet:map-details:{map_id}"
+
+
+def _track_times_cache_key(map_id: str, track_id: str) -> str:
+    return f"gauntlet:track-times:{map_id}:{track_id}"
 
 
 def cache_keys_for_path(path: str) -> list[str]:
     """The cache keys a changed Firestore document makes stale.
 
-    ``maps/new-york``                          the map list, and that map
-    ``maps/new-york/tracks/the-tunnel``        that map
-    ``maps/new-york/tracks/the-tunnel/times/c2``  that map, and the car roster
-
-    Anything else belongs to another feature and invalidates nothing.
+    Only Gauntlet documents invalidate these keys.
     """
 
     parts = path.strip("/").split("/")
@@ -45,15 +46,15 @@ def cache_keys_for_path(path: str) -> list[str]:
 
     map_id = parts[1]
     if len(parts) == 2:
-        return [MAPS_CACHE_KEY, map_cache_key(map_id)]
+        return [MAPS_CACHE_KEY, TRACKS_CACHE_KEY, _map_details_cache_key(map_id)]
     if len(parts) == 4 and parts[2] == TRACK_COLLECTION:
-        return [map_cache_key(map_id)]
+        return [TRACKS_CACHE_KEY, _map_details_cache_key(map_id)]
     if (
         len(parts) == 6
         and parts[2] == TRACK_COLLECTION
         and parts[4] == LAP_TIME_COLLECTION
     ):
-        return [map_cache_key(map_id), CARS_CACHE_KEY]
+        return [CARS_CACHE_KEY, _track_times_cache_key(map_id, parts[3])]
     return []
 
 
@@ -191,7 +192,13 @@ class GauntletService:
         except AlreadyExists as exc:
             raise MapAlreadyExistsError(f"Map '{name}' already exists") from exc
 
-        await self._invalidate_cache(MAPS_CACHE_KEY, self._map_cache_key(game_map.id))
+        await self._invalidate_cache(*cache_keys_for_path(f"{MAP_COLLECTION}/{game_map.id}"))
+        if self._redis is not None:
+            try:
+                await self.list_maps()
+            except GoogleAPICallError:
+                # The map was committed. The watcher or next read can refill the cache.
+                pass
         return game_map
 
     async def list_maps(self) -> list[GameMap]:
@@ -205,7 +212,13 @@ class GauntletService:
         if isinstance(cached, list):
             return [GameMap.model_validate(value) for value in cached]
 
+        return await self.refresh_maps()
+
+    async def refresh_maps(self) -> list[GameMap]:
         documents = await asyncio.to_thread(lambda: list(self._maps().stream()))
+        return await self.cache_maps(documents)
+
+    async def cache_maps(self, documents) -> list[GameMap]:
         maps = [GameMap.model_validate(document.to_dict()) for document in documents]
         result = sorted(
             maps,
@@ -252,15 +265,25 @@ class GauntletService:
         return result
 
     async def list_tracks(self) -> list[MapTrack]:
-        """Every track, in map release order then the map's own track order.
-
-        This is what fills a track selector. It is not cached: it is one
-        collection-group read on top of the cached map list, and adding a key
-        the Firestore watcher does not know about would let it go stale.
-        """
+        """Every track, in map release order then the map's own track order."""
 
         maps = await self.list_maps()
-        details = await self._track_details()
+        cached = await self._read_cache(TRACKS_CACHE_KEY)
+        if isinstance(cached, list):
+            details = {
+                (entry["map_id"], entry["track"]["id"]): Track.model_validate(entry["track"])
+                for entry in cached
+            }
+        else:
+            details = await self._track_details()
+            await self._write_cache(
+                TRACKS_CACHE_KEY,
+                [
+                    {"map_id": map_id, "track": track.model_dump(mode="json")}
+                    for (map_id, _), track in details.items()
+                ],
+            )
+
         return [
             MapTrack(
                 game_map=game_map,
@@ -316,8 +339,7 @@ class GauntletService:
             else:
                 resolved.append((name, found[0], found[1]))
 
-        # One read per distinct map rather than per track, and both tracks of a
-        # map come from the same cached payload.
+        # Assemble each distinct map once, reusing its cached track times.
         map_ids = list({game_map.id for _, game_map, _ in resolved})
         results = await asyncio.gather(*(self.map_times(map_id) for map_id in map_ids))
         times_by_map = dict(zip(map_ids, results))
@@ -336,37 +358,14 @@ class GauntletService:
         )
 
     async def map_times(self, map_id: str) -> MapTimes:
-        cached = await self._read_cache(self._map_cache_key(map_id))
-        if isinstance(cached, dict):
-            return MapTimes(
-                game_map=GameMap.model_validate(cached["game_map"]),
-                times={
-                    track_id: [LapTime.model_validate(value) for value in values]
-                    for track_id, values in cached["times"].items()
-                },
-            )
-
         game_map = await self._read_map(map_id)
         results = await asyncio.gather(
             *(self._ranked_times(map_id, track.id) for track in game_map.tracks)
         )
-        result = MapTimes(
+        return MapTimes(
             game_map=game_map,
-            times={
-                track.id: times for track, times in zip(game_map.tracks, results)
-            },
+            times={track.id: times for track, times in zip(game_map.tracks, results)},
         )
-        await self._write_cache(
-            self._map_cache_key(map_id),
-            {
-                "game_map": result.game_map.model_dump(mode="json"),
-                "times": {
-                    track_id: [lap_time.model_dump(mode="json") for lap_time in times]
-                    for track_id, times in result.times.items()
-                },
-            },
-        )
-        return result
 
     async def record_lap_time(
         self,
@@ -383,7 +382,7 @@ class GauntletService:
             self._times(map_id, track_id).document(car_id).set,
             lap_time.model_dump(),
         )
-        await self._invalidate_cache(self._map_cache_key(map_id), CARS_CACHE_KEY)
+        await self._invalidate_cache(CARS_CACHE_KEY, _track_times_cache_key(map_id, track_id))
         return TrackTimes(track=track, times=await self._ranked_times(map_id, track_id))
 
     async def delete_lap_time(self, map_id: str, track_id: str, car: str) -> TrackTimes:
@@ -396,12 +395,8 @@ class GauntletService:
             raise LapTimeNotFoundError(f"'{car}' has no time on this track")
         await asyncio.to_thread(document.delete)
 
-        await self._invalidate_cache(self._map_cache_key(map_id), CARS_CACHE_KEY)
+        await self._invalidate_cache(CARS_CACHE_KEY, _track_times_cache_key(map_id, track_id))
         return TrackTimes(track=track, times=await self._ranked_times(map_id, track_id))
-
-    @staticmethod
-    def _map_cache_key(map_id: str) -> str:
-        return map_cache_key(map_id)
 
     async def _read_cache(self, key: str):
         if self._redis is None:
@@ -419,7 +414,7 @@ class GauntletService:
             await self._redis.set(
                 key,
                 json.dumps(value, ensure_ascii=False),
-                ex=GAUNTLET_CACHE_TTL_SECONDS,
+                ex=GAUNTLET_CACHE_TTL_SECONDS or None,
             )
         except (RedisError, TypeError):
             pass
@@ -445,13 +440,20 @@ class GauntletService:
         )
 
     async def _read_map(self, map_id: str) -> GameMap:
+        key = _map_details_cache_key(map_id)
+        cached = await self._read_cache(key)
+        if isinstance(cached, dict):
+            return GameMap.model_validate(cached)
+
         snapshot = await asyncio.to_thread(self._maps().document(map_id).get)
         if not snapshot.exists:
             raise MapNotFoundError(f"Map '{map_id}' not found")
 
         game_map = GameMap.model_validate(snapshot.to_dict())
         tracks = await self._describe_tracks(map_id, game_map.tracks)
-        return game_map.model_copy(update={"tracks": tracks})
+        result = game_map.model_copy(update={"tracks": tracks})
+        await self._write_cache(key, result.model_dump(mode="json"))
+        return result
 
     async def _describe_tracks(self, map_id: str, tracks: list[Track]) -> list[Track]:
         """Take each track's display details from its own document.
@@ -492,6 +494,11 @@ class GauntletService:
     async def _ranked_times(self, map_id: str, track_id: str) -> list[LapTime]:
         """Every time recorded on a track, fastest first."""
 
+        key = _track_times_cache_key(map_id, track_id)
+        cached = await self._read_cache(key)
+        if isinstance(cached, list):
+            return [LapTime.model_validate(value) for value in cached]
+
         documents = await asyncio.to_thread(
             lambda: list(
                 self._times(map_id, track_id)
@@ -499,4 +506,6 @@ class GauntletService:
                 .stream()
             )
         )
-        return [LapTime.model_validate(document.to_dict()) for document in documents]
+        times = [LapTime.model_validate(document.to_dict()) for document in documents]
+        await self._write_cache(key, [lap_time.model_dump(mode="json") for lap_time in times])
+        return times

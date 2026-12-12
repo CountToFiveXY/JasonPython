@@ -278,10 +278,12 @@ if redis-cli ping >/dev/null 2>&1; then
     highlight "Redis is already running."
 else
     highlight "Starting Redis..."
-    redis-server --daemonize yes --dir "$redis_data_dir" --dbfilename dump.rdb
+    redis-server --daemonize yes --dir "$redis_data_dir" --dbfilename dump.rdb --maxmemory 100mb
     redis_started=1
     wait_for_port 127.0.0.1 6379 Redis
 fi
+
+redis-cli CONFIG SET maxmemory 100mb >/dev/null
 
 highlight "Redis snapshot: $redis_data_dir/dump.rdb"
 
