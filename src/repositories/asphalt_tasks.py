@@ -3,11 +3,19 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from firebase_admin import firestore
+from google.api_core.exceptions import AlreadyExists
 from google.cloud.firestore_v1 import Client
 
 from src.schemas.asphalt_tasks import (
     BUILT_IN_JOB_PRESETS, AsphaltJobPreset, AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
 )
+
+
+MAX_CUSTOM_JOB_PRESETS = 8
+
+
+class JobPresetLimitReached(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -64,9 +72,33 @@ class AsphaltTasks:
             })
         batch.commit()
 
+    @staticmethod
+    def _preset_key(name: str) -> str:
+        return sha256(name.casefold().encode("utf-8")).hexdigest()
+
     def create_preset(self, preset: AsphaltJobPreset) -> None:
-        key = sha256(preset.name.casefold().encode("utf-8")).hexdigest()
-        self.client.collection("asphalt_job_presets").document(key).create(preset.model_dump())
+        collection = self.client.collection("asphalt_job_presets")
+        document = collection.document(self._preset_key(preset.name))
+        guard = self.client.collection("asphalt_settings").document("job_presets")
+
+        @firestore.transactional
+        def create(transaction):
+            # Every save reads and writes the same document to serialize concurrent saves.
+            guard.get(transaction=transaction)
+            if document.get(transaction=transaction).exists:
+                raise AlreadyExists("A saved job already uses that name.")
+            existing = list(collection.limit(MAX_CUSTOM_JOB_PRESETS).stream(transaction=transaction))
+            if len(existing) >= MAX_CUSTOM_JOB_PRESETS:
+                raise JobPresetLimitReached("At most 8 shared job presets can be saved.")
+            transaction.create(document, preset.model_dump())
+            transaction.set(guard, {"updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
+
+        create(self.client.transaction())
+
+    def delete_preset(self, name: str) -> None:
+        if any(name.casefold() == preset.name.casefold() for preset in BUILT_IN_JOB_PRESETS):
+            raise ValueError("Built-in jobs cannot be deleted.")
+        self.client.collection("asphalt_job_presets").document(self._preset_key(name)).delete()
 
     def presets(self) -> list[AsphaltJobPreset]:
         documents = self.client.collection("asphalt_job_presets").order_by("name").stream()

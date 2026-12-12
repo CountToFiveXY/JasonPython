@@ -13,8 +13,8 @@ responses, and validation rules.
 | Event or Refill with a repeat count | JasonPython dispatches the next run after a successful result | Parent task UUID and one `<task_id>-r<number>` per run | The current run can finish. Dispatch waits for JasonPython |
 | Game Mode and Stop | JasonJava handles one command from the Windows operations subscription | Task History records submission | A submitted command can still be delivered |
 | Job submitted with Run | JasonJava saves and advances the whole plan | One job UUID and a step cursor | After Windows accepts it, the job can continue on an awake Windows worker |
-| Built-in 1-click Reset | JasonJava runs `reset + wait100 + window` as one job | One job UUID | The job continues after Windows accepts it |
-| Built-in 1-click Refill | JasonJava runs `start + ad x 8 + close` as one job | One job UUID | The job continues after Windows accepts it |
+| Built-in RESET | JasonJava runs `reset + wait100 + window` as one job | One job UUID | The job continues after Windows accepts it |
+| Built-in REFILL | JasonJava runs `start + ad x 8 + close` as one job | One job UUID | The job continues after Windows accepts it |
 
 JasonApp sends HTTP requests and polls JasonPython for status. It restores
 the last equation after relaunch. The local equation field is independent of
@@ -43,7 +43,9 @@ Firestore stores the client-facing state:
   execution plans. JasonApp reads the presets from JasonPython and submits
   a new job when the user clicks a preset. The same list includes the built-in
   Reset and Refill presets, which JasonPython supplies directly. Firestore creates each
-  case-insensitive name atomically so concurrent saves cannot replace it.
+  case-insensitive name atomically and enforces a shared limit of eight custom
+  presets. JasonApp expands preset references into their saved steps before
+  submitting the job, so Windows receives a complete plan.
 
 JasonJava keeps its claims and final task results on disk under
 `%USERPROFILE%\.jasonjava\refills`. It stores job plans, execution checkpoints,

@@ -71,28 +71,42 @@ class AsphaltSequenceRequest(AsphaltJobPlan):
     job_id: UUID
 
 
+PresetName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=15)]
+
+
+class AsphaltJobPresetDelete(BaseModel):
+    name: PresetName
+
+
 class AsphaltJobPreset(AsphaltJobPlan):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=15)]
+    name: PresetName
 
 
 
 class AsphaltJobPresetCreate(AsphaltJobPreset):
+    @field_validator("name", mode="before")
+    @classmethod
+    def uppercase_name(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
+
     @field_validator("name")
     @classmethod
     def validate_name(cls, name: str) -> str:
         if any(name.casefold() == preset.name.casefold() for preset in BUILT_IN_JOB_PRESETS):
             raise ValueError("Choose a name different from the built-in shortcuts")
+        if not any(character.isupper() for character in name):
+            raise ValueError("A saved job name must include a letter")
         return name
 
 
 BUILT_IN_JOB_PRESETS = (
     AsphaltJobPreset(
-        name="1-click-Reset",
+        name="RESET",
         expression="reset + wait100 + window",
         steps=["RESET", 100, "WINDOW"],
     ),
     AsphaltJobPreset(
-        name="1-click-Refill",
+        name="REFILL",
         expression="start + ad x 8 + close",
         steps=["START_GAME", *["REFILL_ADS"] * 8, "CLOSE_GAME"],
     ),

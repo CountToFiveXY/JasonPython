@@ -6,13 +6,13 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
-from google.api_core.exceptions import AlreadyExists, ServiceUnavailable
+from google.api_core.exceptions import ServiceUnavailable
 from pydantic import ValidationError
 
-from src.routers.asphalt_tasks import job_presets, publish_task, save_job_preset
+from src.routers.asphalt_tasks import delete_job_preset, job_presets, publish_task, save_job_preset
 from src.messaging.refill_results import SUBSCRIPTION, consume_results
 from src.repositories.asphalt_tasks import AsphaltRun, AsphaltTasks
-from src.schemas.asphalt_tasks import AsphaltJobPresetCreate, AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
+from src.schemas.asphalt_tasks import AsphaltJobPresetCreate, AsphaltJobPresetDelete, AsphaltSequenceRequest, AsphaltTaskRequest, AsphaltTaskType, RefillResult, RefillStatus
 from src.services.asphalt_tasks import (
     AsphaltTaskService,
 )
@@ -215,13 +215,13 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         collection = client.collection.return_value
         documents = {}
         collection.document.side_effect = lambda key: Mock(
-            **{"create.side_effect": lambda data: store(key, data)}
+            id=key, **{
+                "get.return_value": Mock(exists=key in documents),
+                "delete.side_effect": lambda: documents.pop(key, None),
+            }
         )
-
-        def store(key, data):
-            if key in documents:
-                raise AlreadyExists("duplicate")
-            documents[key] = data
+        client.transaction.return_value.create.side_effect = lambda doc, data: documents.update({doc.id: data})
+        collection.limit.return_value.stream.side_effect = lambda **kwargs: iter(documents)
 
         collection.order_by.return_value.stream.side_effect = lambda: [
             Mock(**{"to_dict.return_value": data}) for data in documents.values()
@@ -231,20 +231,34 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             steps=["REFILL_ADS", "EVENT", "EVENT", "EVENT"],
         )
 
-        self.assertEqual(await save_job_preset(preset, client), preset)
-        self.assertEqual(preset.name, "Normal Run")
+        with patch("src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn):
+            self.assertEqual(await save_job_preset(preset, client), preset)
+        self.assertEqual(preset.name, "NORMAL RUN")
         presets = await job_presets(client)
-        self.assertEqual([entry.name for entry in presets], ["1-click-Reset", "1-click-Refill", "Normal Run"])
+        self.assertEqual([entry.name for entry in presets], ["RESET", "REFILL", "NORMAL RUN"])
         self.assertEqual(presets[0].steps, ["RESET", 100, "WINDOW"])
         self.assertEqual(presets[1].steps, ["START_GAME", *["REFILL_ADS"] * 8, "CLOSE_GAME"])
         self.assertEqual(presets[2].model_dump(), preset.model_dump())
-        with self.assertRaises(HTTPException) as raised:
-            await save_job_preset(preset.model_copy(update={"name": "normal run"}), client)
-        self.assertEqual(raised.exception.status_code, 409)
-        self.assertEqual(await job_presets(client), presets)
+        with patch("src.repositories.asphalt_tasks.firestore.transactional", lambda fn: fn):
+            with self.assertRaises(HTTPException) as duplicate:
+                await save_job_preset(preset.model_copy(update={"name": "normal run"}), client)
+            self.assertEqual(duplicate.exception.status_code, 409)
+            self.assertEqual(await job_presets(client), presets)
+            for number in range(2, 9):
+                await save_job_preset(preset.model_copy(update={"name": f"Run {number}"}), client)
+            with self.assertRaises(HTTPException) as limit:
+                await save_job_preset(preset.model_copy(update={"name": "Run 9"}), client)
+            self.assertEqual(limit.exception.status_code, 409)
+            self.assertEqual(len(await job_presets(client)), 10)
+            self.assertEqual((await delete_job_preset(AsphaltJobPresetDelete(name="normal run"), client)).status_code, 204)
+            await save_job_preset(preset.model_copy(update={"name": "Run 9"}), client)
+            self.assertEqual(len(await job_presets(client)), 10)
+            with self.assertRaises(HTTPException) as built_in:
+                await delete_job_preset(AsphaltJobPresetDelete(name="reset"), client)
+            self.assertEqual(built_in.exception.status_code, 409)
 
     def test_presets_use_job_validation_and_reserve_builtin_names(self):
-        for name, steps in (("1-click-reset", ["RESET"]), ("Normal Run", [86400, 1])):
+        for name, steps in (("reset", ["RESET"]), ("Normal Run", [86400, 1])):
             with self.subTest(name=name), self.assertRaises(ValidationError):
                 AsphaltJobPresetCreate(name=name, expression="reset", steps=steps)
 

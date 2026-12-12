@@ -3,16 +3,17 @@
 import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from google.api_core.exceptions import AlreadyExists, GoogleAPICallError
 from google.cloud.firestore_v1 import Client
 
 from src.dependencies import get_asphalt_task_service
 from src.infrastructure.clients import get_firestore
-from src.repositories.asphalt_tasks import AsphaltTasks
+from src.repositories.asphalt_tasks import AsphaltTasks, JobPresetLimitReached
 from src.schemas.asphalt_tasks import (
     AsphaltJobPreset,
     AsphaltJobPresetCreate,
+    AsphaltJobPresetDelete,
     AsphaltRunTiming,
     AsphaltSequenceRequest,
     AsphaltSequenceResponse,
@@ -89,9 +90,24 @@ async def save_job_preset(
         await asyncio.to_thread(AsphaltTasks(client).create_preset, preset)
     except AlreadyExists as exc:
         raise HTTPException(status_code=409, detail="A saved job already uses that name.") from exc
+    except JobPresetLimitReached as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleAPICallError as exc:
         raise HTTPException(status_code=503, detail="Could not save the job.") from exc
     return preset
+
+
+@router.delete("/presets", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_job_preset(
+    request: AsphaltJobPresetDelete, client: Client = Depends(get_firestore)
+) -> Response:
+    try:
+        await asyncio.to_thread(AsphaltTasks(client).delete_preset, request.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoogleAPICallError as exc:
+        raise HTTPException(status_code=503, detail="Could not delete the saved job.") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{task_id}", response_model_exclude_none=True)

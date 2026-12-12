@@ -128,13 +128,19 @@ one and returns it with HTTP 201:
 
 ```json
 {
-  "name": "Normal Run",
+  "name": "NORMAL RUN",
   "expression": "ad + event x 3",
   "steps": ["REFILL_ADS", "EVENT", "EVENT", "EVENT"]
 }
 ```
 
-Names are trimmed, limited to 15 characters, and unique regardless of case.
-The built-in shortcut names are reserved. An existing name returns HTTP 409.
+Names are trimmed, uppercased, limited to 15 characters, and unique regardless of case.
+The built-in names `RESET` and `REFILL` are reserved. At most eight custom presets can be
+saved per Firestore project, in addition to the two built-ins. An existing
+name or a full preset list returns HTTP 409.
 Saving a preset does not run it. A client submits its saved plan to the
 regular job endpoint with a job ID when the user clicks the preset button.
+
+`DELETE /v1/asphalt-tasks/presets` accepts `{"name":"Normal Run"}` and returns
+HTTP 204. It removes the shared preset and makes a slot available. Built-in
+presets cannot be deleted. Existing jobs keep the plan they were submitted with.
