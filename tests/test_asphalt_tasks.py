@@ -56,6 +56,12 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         data = writes[0].args[1]
         self.assertEqual([write.args[1]["number"] for write in writes[1:]], [1, 2])
         client.batch.return_value.commit.assert_called_once()
+        self.assertAlmostEqual(
+            (data["expires_at"] - datetime.now(timezone.utc)).total_seconds(),
+            timedelta(days=1).total_seconds(),
+            delta=1,
+        )
+        self.assertTrue(all(write.args[1]["expires_at"] == data["expires_at"] for write in writes[1:]))
         self.assertEqual(data["completed_runs"], 0)
         self.assertEqual(data["type"], "REFILL_ADS")
         self.assertEqual(data["status"], "QUEUED")
@@ -66,27 +72,29 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.type, AsphaltTaskType.REFILL_ADS)
         self.assertEqual(result.status, RefillStatus.QUEUED)
 
-    def test_recent_tasks_include_legacy_refills_and_sort_by_request_time(self):
+    def test_recent_tasks_use_one_query_for_at_most_eight_rows_in_the_last_day(self):
         client = Mock()
         collection = client.collection.return_value
         now = datetime.now(timezone.utc)
         newer = Mock(id=str(uuid4()))
         newer.to_dict.return_value = {"type": "MUTE", "status": "SUBMITTED", "created_at": now}
-        legacy = Mock(id=str(uuid4()), create_time=now - timedelta(minutes=1))
-        legacy.to_dict.return_value = {"type": "REFILL_ADS", "status": "SUCCEEDED", "repeat": 8}
         retired_job = Mock(id=str(uuid4()))
         retired_job.to_dict.return_value = {"type": "SEQUENCE", "status": "RUNNING", "created_at": now}
-        created, updated = Mock(), Mock()
-        collection.order_by.side_effect = [created, updated]
-        created.limit.return_value.stream.return_value = [retired_job, newer]
-        updated.limit.return_value.stream.return_value = [legacy, newer]
+        filtered = collection.where.return_value
+        ordered = filtered.order_by.return_value
+        ordered.limit.return_value.stream.return_value = [retired_job, newer]
 
         rows = AsphaltTasks(client).recent()
 
-        self.assertEqual([str(row.task_id) for row in rows], [newer.id, legacy.id])
+        self.assertEqual([str(row.task_id) for row in rows], [newer.id])
         self.assertEqual(rows[0].status, RefillStatus.SUBMITTED)
-        self.assertEqual(rows[1].repeat, 8)
-        created.limit.assert_called_once_with(10)
+        collection.where.assert_called_once()
+        cutoff = collection.where.call_args.kwargs["filter"]
+        self.assertEqual((cutoff.field_path, cutoff.op_string), ("created_at", ">"))
+        self.assertAlmostEqual((now - cutoff.value).total_seconds(), 86400, delta=1)
+        filtered.order_by.assert_called_once_with("created_at", direction="DESCENDING")
+        ordered.limit.assert_called_once_with(8)
+        collection.order_by.assert_not_called()
 
     def test_consumer_acknowledges_only_after_storing_result(self):
         subscriber, tasks = Mock(), Mock()

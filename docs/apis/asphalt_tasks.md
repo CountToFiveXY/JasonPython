@@ -52,7 +52,12 @@ For repeated tasks, it includes `repeat` and `completed_runs`. A parent is
 batch and retains the number of successful runs. Older records may omit
 `completed_runs`.
 
-`GET /v1/asphalt-tasks` returns the last 10 requests in newest-first order.
+`GET /v1/asphalt-tasks` returns up to eight requests from the past 24 hours,
+newest first. JasonApp refreshes this list every 12 seconds while the view is open.
+New task and run documents store an `expires_at` timestamp 24 hours after
+task creation. Enable Firestore TTL on `expires_at` for the `asphalt_tasks`
+and `asphalt_task_runs` collection groups to clean them up automatically.
+History stops showing old requests before Firestore finishes deleting them.
 Each entry includes the task type, request time, and status. Untracked
 commands show `SUBMITTED` after Pub/Sub accepts them. Tracked status updates
 continue to come from the worker.

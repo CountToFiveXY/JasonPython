@@ -1,10 +1,11 @@
 from uuid import UUID, uuid5
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from datetime import datetime, timedelta, timezone
 
 from firebase_admin import firestore
 from google.api_core.exceptions import AlreadyExists
-from google.cloud.firestore_v1 import Client
+from google.cloud.firestore_v1 import Client, FieldFilter
 
 from src.schemas.asphalt_tasks import (
     BUILT_IN_JOB_PRESETS, AsphaltJobPreset, AsphaltRunTiming, AsphaltSequenceRequest, AsphaltTaskHistoryEntry, AsphaltTaskSnapshot, AsphaltTaskType, RefillResult, RefillStatus,
@@ -12,6 +13,8 @@ from src.schemas.asphalt_tasks import (
 
 
 MAX_CUSTOM_JOB_PRESETS = 8
+TASK_RETENTION = timedelta(days=1)
+TASK_HISTORY_LIMIT = 8
 
 
 class JobPresetLimitReached(ValueError):
@@ -54,6 +57,7 @@ class AsphaltTasks:
             "type": task_type.value,
             "status": RefillStatus.QUEUED.value,
             "created_at": firestore.SERVER_TIMESTAMP,
+            "expires_at": datetime.now(timezone.utc) + TASK_RETENTION,
             "updated_at": firestore.SERVER_TIMESTAMP,
         }
         if repeat is not None:
@@ -69,6 +73,7 @@ class AsphaltTasks:
             run = AsphaltRun(task_id, task_type, number)
             batch.create(self._run_document(run.run_id), {
                 "parent_id": str(task_id), "number": number, "type": task_type.value,
+                "expires_at": data["expires_at"],
             })
         batch.commit()
 
@@ -125,6 +130,7 @@ class AsphaltTasks:
                 "type": AsphaltTaskType.JOB.value,
                 "status": RefillStatus.QUEUED.value,
                 "created_at": firestore.SERVER_TIMESTAMP,
+                "expires_at": datetime.now(timezone.utc) + TASK_RETENTION,
                 "updated_at": firestore.SERVER_TIMESTAMP,
                 "expression": request.expression,
                 "steps": request.steps,
@@ -252,12 +258,19 @@ class AsphaltTasks:
         @firestore.transactional
         def update(transaction):
             data = document.get(transaction=transaction).to_dict()
+            if data is None or (
+                data.get("expires_at") is not None
+                and data["expires_at"] <= datetime.now(timezone.utc)
+            ):
+                return None
             if time_fields:
                 recorded = run_document.get(transaction=transaction).to_dict() or {}
                 missing = {key: value for key, value in time_fields.items() if key not in recorded}
                 if missing:
+                    if data.get("expires_at") is not None:
+                        missing["expires_at"] = data["expires_at"]
                     transaction.set(run_document, missing, merge=True)
-            if data is None or data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
+            if data["status"] not in (RefillStatus.QUEUED, RefillStatus.RUNNING):
                 return None
 
             completed = data["completed_runs"]
@@ -289,13 +302,13 @@ class AsphaltTasks:
 
     def recent(self) -> list[AsphaltTaskHistoryEntry]:
         collection = self.client.collection("asphalt_tasks")
-        documents = list(collection.order_by("created_at", direction="DESCENDING").limit(10).stream())
-        if len(documents) < 10:
-            # Existing refill records predate the created_at field.
-            documents.extend(
-                doc for doc in collection.order_by("updated_at", direction="DESCENDING").limit(20).stream()
-                if "created_at" not in doc.to_dict()
-            )
+        cutoff = datetime.now(timezone.utc) - TASK_RETENTION
+        documents = (
+            collection.where(filter=FieldFilter("created_at", ">", cutoff))
+            .order_by("created_at", direction="DESCENDING")
+            .limit(TASK_HISTORY_LIMIT)
+            .stream()
+        )
         entries = []
         for doc in documents:
             data = doc.to_dict()
@@ -306,7 +319,7 @@ class AsphaltTasks:
             entries.append(AsphaltTaskHistoryEntry(
                 task_id=UUID(doc.id), type=task_type, status=data["status"],
                 error=data.get("error"), repeat=data.get("repeat"), completed_runs=data.get("completed_runs"),
-                requested_at=data.get("created_at") or doc.create_time,
+                requested_at=data["created_at"],
                 **self._sequence_fields(data),
             ))
-        return sorted(entries, key=lambda entry: entry.requested_at, reverse=True)[:10]
+        return entries
