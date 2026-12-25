@@ -42,7 +42,8 @@ Firestore stores the client-facing state:
 - `asphalt_job_presets` stores shared names, equations, and validated
   execution plans. JasonApp reads the presets from JasonPython and submits
   a new job when the user clicks a preset. The same list includes the built-in
-  Reset and Refill presets, which JasonPython supplies directly. Firestore creates each
+  RESET and REFILL presets unless a user has deleted them from the shared list.
+  Firestore creates each
   case-insensitive name atomically and enforces a shared limit of eight custom
   presets. JasonApp expands preset references into their saved steps before
   submitting the job, so Windows receives a complete plan.

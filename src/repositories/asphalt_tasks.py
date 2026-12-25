@@ -102,13 +102,17 @@ class AsphaltTasks:
 
     def delete_preset(self, name: str) -> None:
         if any(name.casefold() == preset.name.casefold() for preset in BUILT_IN_JOB_PRESETS):
-            raise ValueError("Built-in jobs cannot be deleted.")
+            settings = self.client.collection("asphalt_settings").document("job_presets")
+            settings.set({"deleted_built_ins": firestore.ArrayUnion([name.casefold()])}, merge=True)
+            return
         self.client.collection("asphalt_job_presets").document(self._preset_key(name)).delete()
 
     def presets(self) -> list[AsphaltJobPreset]:
+        settings = self.client.collection("asphalt_settings").document("job_presets").get().to_dict() or {}
+        deleted_built_ins = set(settings.get("deleted_built_ins", []))
         documents = self.client.collection("asphalt_job_presets").order_by("name").stream()
         return [
-            *BUILT_IN_JOB_PRESETS,
+            *(preset for preset in BUILT_IN_JOB_PRESETS if preset.name.casefold() not in deleted_built_ins),
             *(AsphaltJobPreset.model_validate(document.to_dict()) for document in documents),
         ]
 

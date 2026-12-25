@@ -103,8 +103,6 @@ async def delete_job_preset(
 ) -> Response:
     try:
         await asyncio.to_thread(AsphaltTasks(client).delete_preset, request.name)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleAPICallError as exc:
         raise HTTPException(status_code=503, detail="Could not delete the saved job.") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

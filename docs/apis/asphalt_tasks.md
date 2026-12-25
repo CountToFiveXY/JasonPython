@@ -147,5 +147,5 @@ Saving a preset does not run it. A client submits its saved plan to the
 regular job endpoint with a job ID when the user clicks the preset button.
 
 `DELETE /v1/asphalt-tasks/presets` accepts `{"name":"Normal Run"}` and returns
-HTTP 204. It removes the shared preset and makes a slot available. Built-in
-presets cannot be deleted. Existing jobs keep the plan they were submitted with.
+HTTP 204. Deleting a custom preset frees a custom slot. Deleting `RESET` or
+`REFILL` removes it from the shared list. Existing jobs keep their submitted plans.

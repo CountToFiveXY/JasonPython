@@ -221,6 +221,12 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_presets_save_and_list_the_same_plan(self):
         client = Mock()
         collection = client.collection.return_value
+        settings = Mock()
+        settings.get.return_value.to_dict.return_value = {}
+        settings.set.side_effect = lambda data, **kwargs: settings.get.return_value.to_dict.return_value.update(
+            deleted_built_ins=data["deleted_built_ins"].values
+        )
+        client.collection.side_effect = lambda name: Mock(document=Mock(return_value=settings)) if name == "asphalt_settings" else collection
         documents = {}
         collection.document.side_effect = lambda key: Mock(
             id=key, **{
@@ -261,9 +267,11 @@ class AsphaltTaskTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await delete_job_preset(AsphaltJobPresetDelete(name="normal run"), client)).status_code, 204)
             await save_job_preset(preset.model_copy(update={"name": "Run 9"}), client)
             self.assertEqual(len(await job_presets(client)), 10)
-            with self.assertRaises(HTTPException) as built_in:
-                await delete_job_preset(AsphaltJobPresetDelete(name="reset"), client)
-            self.assertEqual(built_in.exception.status_code, 409)
+            self.assertEqual((await delete_job_preset(AsphaltJobPresetDelete(name="reset"), client)).status_code, 204)
+            remaining = await job_presets(client)
+            self.assertEqual(len(remaining), 9)
+            self.assertEqual(remaining[0].name, "REFILL")
+            self.assertNotIn("RESET", [entry.name for entry in remaining])
 
     def test_presets_use_job_validation_and_reserve_builtin_names(self):
         for name, steps in (("reset", ["RESET"]), ("Normal Run", [86400, 1])):
